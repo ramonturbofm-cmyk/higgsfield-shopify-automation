@@ -312,9 +312,14 @@ class ZaptecCloudDriver(DeviceDriver):
         host = urlsplit(str(self.config.connection.get("api_url") or API_URL)).hostname
         return host in ("127.0.0.1", "localhost") and getattr(self.context.simulator, "lab", None) is not None
 
+    @classmethod
+    def identity_of(cls, config) -> str | None:
+        """One Zaptec installation = one controllable limit, whichever device entry reaches it."""
+        inst = str((config.connection or {}).get("installation_id") or "")
+        return f"zaptec:installation:{inst}" if inst else None
+
     def physical_identity(self) -> str | None:
-        """One Zaptec installation = one controllable limit, whichever route reaches it."""
-        return f"zaptec:installation:{self.inst_id}" if self.inst_id else None
+        return self.identity_of(self.config)
 
     async def connect(self) -> None:
         if not self.inst_id:

@@ -306,8 +306,15 @@ export async function addWizard(root, preset, homewizardFlow) {
       const gm = isMeter ? await api("/gridmeter") : null;
       const req = collect();
       if (seen?.serial_number) req.params = { ...req.params, identity: { manufacturer: seen.manufacturer, model: seen.model, serial: seen.serial_number } };
-      const dev = await api("/devices", { method: "POST", body: { ...req, primary_grid_meter: isMeter && primary.checked,
-        replace_primary: Boolean(isMeter && primary.checked && gm?.device_id) } });
+      const payload = { ...req, primary_grid_meter: isMeter && primary.checked, replace_primary: Boolean(isMeter && primary.checked && gm?.device_id) };
+      let dev;
+      try { dev = await api("/devices", { method: "POST", body: payload }); }
+      catch (e) {
+        if (e.status !== 409 || e.data?.kind !== "duplicate") throw e;
+        // Same physical device through another route: explain, offer a read-only second route.
+        if (!window.confirm(`${e.data.message}\n\nToch toevoegen als alleen-lezen tweede route?`)) { location.hash = `#/devices/${e.data.device_id}`; return; }
+        dev = await api("/devices", { method: "POST", body: { ...payload, confirm_second_route: true } });
+      }
       // The wizard's test counts as the connection test of the commissioning procedure.
       await api(`/devices/${dev.id}/test`, { method: "POST", timeout: 60000 }).catch(() => null);
       location.hash = `#/devices/${dev.id}`;

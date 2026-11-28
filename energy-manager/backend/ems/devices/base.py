@@ -133,6 +133,12 @@ class DeviceDriver(ABC):
     def supports(self, command: Command) -> bool:
         return ACTION_CAPABILITY[command.action] in self.device_capabilities()
 
+    @classmethod
+    def identity_of(cls, config: DeviceConfig) -> str | None:
+        """Key of the physical device this configuration reaches, beyond the serial number the device reports
+        (see ems.devices.identity). None = no driver-specific identity."""
+        return None
+
     # Setting each control reports back (commissioning write test, confirmation of commands).
     READBACK: ClassVar[dict[CommandAction, Metric]] = {
         CommandAction.EV_CURRENT: Metric.EV_CURRENT_LIMIT_A, CommandAction.HP_MODE: Metric.HP_MODE,

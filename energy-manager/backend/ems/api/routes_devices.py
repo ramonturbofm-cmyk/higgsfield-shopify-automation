@@ -194,6 +194,7 @@ class DeviceIn(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     primary_grid_meter: bool = False
     replace_primary: bool = False       # explicit confirmation to replace an existing primary grid meter
+    confirm_second_route: bool = False  # the same physical device is already configured: add read-only anyway
 
 
 def _check_driver(rt: EMSRuntime, driver: str, category: DeviceCategory):
@@ -242,6 +243,17 @@ async def add_device(body: DeviceIn, p: Principal = Depends(installer), rt: EMSR
         raise HTTPException(409, f"apparaat-id {dev_id!r} bestaat al")
     params = {**_profile_defaults(rt, body.connection), **body.params}
     _check_params(body.category, params)
+    from ems.devices.identity import same_device
+    probe = DeviceConfig(id=dev_id, name=body.name, category=body.category, driver=body.driver,
+                         connection=body.connection, params=params)
+    twins = same_device(rt.config, probe, rt.registry)
+    if twins and not body.confirm_second_route:
+        raise HTTPException(409, {"kind": "duplicate", "device_id": twins[0].id, "message":
+                                  f"Dit is hetzelfde apparaat als ‘{twins[0].name}’ (al toegevoegd via een andere route). "
+                                  "Een tweede route telt het verbruik dubbel en mag het apparaat niet tegelijk "
+                                  "aansturen. Voeg hem alleen toe om te vergelijken: hij blijft dan alleen-lezen."})
+    if twins:
+        params["second_route_of"] = twins[0].id
     dev = {"id": dev_id, "name": body.name, "category": body.category.value, "driver": body.driver,
            "phase": _phase(body.category, body.phase),
            "connection": _store_connection_secrets(rt, dev_id, body.connection, body.driver),
@@ -499,6 +511,15 @@ async def set_commissioning(device_id: str, body: CommissioningIn, p: Principal 
     info = view["levels"][body.level]
     if not info["allowed"]:
         raise HTTPException(409, f"{info['label']} niet mogelijk: {info['reason']}")
+    if body.level in ("limited", "full"):
+        from ems.devices.identity import controlling_twin
+        if cfg.params.get("second_route_of"):
+            raise HTTPException(409, "dit is een tweede route naar een apparaat dat al is toegevoegd; deze route "
+                                     "blijft alleen-lezen. Bestuur het apparaat via de eerste route.")
+        twin = controlling_twin(rt.config, cfg, rt.registry)
+        if twin is not None:
+            raise HTTPException(409, f"hetzelfde apparaat wordt al bestuurd via ‘{twin.name}’. Zet die route eerst "
+                                     "terug naar schaduwmodus of alleen lezen: één apparaat heeft één regelaar.")
     if body.level == "full" and (body.confirm_text or "").strip().casefold() != cfg.name.strip().casefold():
         raise HTTPException(409, f"typ de apparaatnaam '{cfg.name}' om volledige regeling te bevestigen")
     if body.level == "full" and view.get("full_requires_takeover") and not body.takeover_confirmed:

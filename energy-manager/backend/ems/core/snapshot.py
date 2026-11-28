@@ -44,9 +44,11 @@ class SiteSnapshot:
     # Data quality per quantity: GOOD | ESTIMATED | CALCULATED | FORECAST | STALE | INVALID | MISSING | UNKNOWN
     quality: dict[str, str] = field(default_factory=dict)
     balance: dict = field(default_factory=dict)
+    # Second routes to an already configured physical device: shown, never counted or controlled twice.
+    second_routes: frozenset[str] = frozenset()
 
     def states(self, *categories: DeviceCategory) -> list[DeviceState]:
-        return [s for s in self.devices.values() if s.category in categories]
+        return [s for s in self.devices.values() if s.category in categories and s.device_id not in self.second_routes]
 
     def to_dict(self) -> dict:
         return {
@@ -89,7 +91,8 @@ def build_snapshot(config: EMSConfig, states: dict[str, DeviceState], now: datet
                    grid_device_id: str | None | object = _FROM_CONFIG) -> SiteSnapshot:
     """``grid_device_id`` is the selected primary grid meter (None = none configured).
     When omitted the legacy ``config.grid_reference()`` lookup is used."""
-    snap = SiteSnapshot(timestamp=now, site_id=config.site.id, devices=states)
+    snap = SiteSnapshot(timestamp=now, site_id=config.site.id, devices=states,
+                        second_routes=frozenset(d.id for d in config.devices if (d.params or {}).get("second_route_of")))
     missing = snap.missing
 
     if grid_device_id is _FROM_CONFIG:

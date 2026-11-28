@@ -150,10 +150,16 @@ def build_view(rt, device_id: str) -> dict:
     ]
     done = {s["id"]: s["done"] for s in steps}
     levels = {}
+    from ems.devices.identity import controlling_twin
+    twin = None if cfg.control_level in ("limited", "full") else controlling_twin(rt.config, cfg, rt.registry)
     for lvl in LEVELS:
         why = ""
         if lvl in ("shadow", "limited", "full") and not done["controls"]:
             why = "dit apparaat is niet bestuurbaar (alleen meten)"
+        elif lvl in ("limited", "full") and cfg.params.get("second_route_of"):
+            why = "tweede route naar een apparaat dat al is toegevoegd: blijft alleen-lezen"
+        elif lvl in ("limited", "full") and twin is not None:
+            why = f"hetzelfde apparaat wordt al bestuurd via ‘{twin.name}’ (één apparaat, één regelaar)"
         elif lvl != "connection_test" and not done["connection"]:
             why = "eerst een geslaagde verbindingstest"
         elif lvl in ("limited", "full") and not done["driver"]:
