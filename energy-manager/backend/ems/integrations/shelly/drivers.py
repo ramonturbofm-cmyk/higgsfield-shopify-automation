@@ -249,3 +249,95 @@ class SGReadyRelayDriver(_ShellyBase):
 
     def diagnostics(self) -> dict[str, Any]:
         return dict(self.diag)
+
+
+@register_driver
+class PVContactRelayDriver(_ShellyBase):
+    """One potential-free contact on the 'PV' / 'smart grid' input of a heat-pump boiler or heat pump.
+
+    Closed = the device's own documented 'use solar surplus' function (it heats to its own higher setpoint);
+    open = normal operation. The relay never switches the device's supply: the device keeps its own control,
+    comfort, legionella programme and protections. Without a separate sensor no water temperature is known.
+    """
+
+    manifest = DriverManifest(
+        driver_id="pvcontact.relay",
+        display_name="PV-/SG-contact via netwerkrelais (Shelly Gen2+, 1 contact)",
+        vendor="Potentiaalvrij contact",
+        categories=(DeviceCategory.HEAT_PUMP_BOILER, DeviceCategory.HEAT_PUMP),
+        capabilities=frozenset({Capability.CONTROL_HP_MODE}),
+        connection_types=("http",),
+        documentation=f"PV-/SG-ingang volgens de installatiehandleiding van het apparaat; {SHELLY_DOC}",
+        write_capable=True,
+        notes="Eén potentiaalvrij relaiscontact op de PV- of SG-ingang (zie de installatiehandleiding van uw boiler of "
+              "warmtepomp; meestal moet de ingang in het menu worden geactiveerd). Nooit de netvoeding schakelen. "
+              "Gesloten = ‘zonne-overschot gebruiken’ (het apparaat verwarmt zelf tot zijn hogere setpoint), open = "
+              "normaal. Zonder aparte sensor is de watertemperatuur niet bekend.",
+        connection_schema={
+            "host": {"type": "string", "label_nl": "IP-adres relaismodule"},
+            "channel": {"type": "integer", "default": 0, "label_nl": "Kanaal van het contact"},
+            "watchdog_s": {"type": "integer", "default": 3600, "label_nl": "Contact valt open na (s)", "level": "advanced"},
+            "min_state_s": {"type": "integer", "default": 900, "label_nl": "Minimale tijd per stand (s)",
+                            "level": "advanced"},
+            "password": {"type": "string", "default": "", "label_nl": "Wachtwoord Shelly (indien ingesteld)",
+                         "secret": True, "level": "advanced"},
+        },
+    )
+
+    def __init__(self, config, context) -> None:
+        super().__init__(config, context)
+        c = config.connection
+        self.watchdog_s = max(60, int(c.get("watchdog_s", 3600)))
+        self.min_state_s = int(c.get("min_state_s", 900))
+        self.closed: bool | None = None
+        self._since: float | None = None
+        self._refreshed = 0.0
+        self.diag: dict[str, Any] = {}
+
+    def modes(self) -> list[str]:
+        return ["normal", "boost"]
+
+    async def connect(self) -> None:
+        await self._client().info()
+
+    async def read(self) -> dict[Metric, Any]:
+        st = await self._client().switch_status(int(self.config.connection.get("channel", 0)))
+        self.closed = bool(st.get("output"))
+        self.diag.update(contact="gesloten (zonne-overschot)" if self.closed else "open (normaal)", last_read=time.time())
+        if self.closed and time.monotonic() - self._refreshed > self.watchdog_s / 2:
+            await self._set(True)
+        return {Metric.HP_MODE: "boost" if self.closed else "normal"}
+
+    async def _set(self, closed: bool) -> None:
+        await self._client().switch_set(int(self.config.connection.get("channel", 0)), closed,
+                                        self.watchdog_s if closed else None)
+        self._refreshed = time.monotonic()
+
+    async def apply(self, command: Command) -> None:
+        if command.action != CommandAction.HP_MODE or command.value not in ("normal", "boost"):
+            raise UnsupportedCommandError("een PV-contact kent alleen ‘normaal’ en ‘zonne-overschot gebruiken’")
+        closed = command.value == "boost"
+        if self.closed is not None and closed != self.closed and self._since is not None \
+                and time.monotonic() - self._since < self.min_state_s and closed:
+            raise UnsupportedCommandError(f"minimale tijd per stand ({self.min_state_s} s) nog niet verstreken")
+        try:
+            await self._set(closed)
+            st = await self._client().switch_status(int(self.config.connection.get("channel", 0)))
+            if bool(st.get("output")) != closed:
+                raise DriverError("relais meldt een andere contactstand dan opgedragen")
+        except Exception:
+            try:
+                await self._set(False)
+            finally:
+                self.closed = False
+            raise
+        if closed != self.closed:
+            self._since = time.monotonic()
+        self.closed = closed
+
+    async def release_control(self) -> None:
+        await self._set(False)
+        self.closed = False
+
+    def diagnostics(self) -> dict[str, Any]:
+        return dict(self.diag)

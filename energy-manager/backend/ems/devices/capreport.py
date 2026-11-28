@@ -44,6 +44,9 @@ def report(driver, category, *, level: str = "read_only", sample: dict | None = 
                     detail = f"bereik {spec.min:g}–{spec.max:g}"
                 elif spec is not None and spec.values:
                     detail = "standen: " + ", ".join(spec.values)
+                if cap.value == "control_pv_limit":
+                    detail = ("begrenst alleen deze omvormer (% van het nominale vermogen); geen exportregeling van de "
+                              "hele aansluiting")
                 if driver.manifest.driver_id == "sgready.relay":
                     detail = "bedrijfsverzoek via SG Ready (" + ", ".join(driver.modes()) + "); geen vermogensregeling"
             else:
@@ -66,6 +69,18 @@ def report(driver, category, *, level: str = "read_only", sample: dict | None = 
                 "status": status,
                 "status_label": STATUS_LABELS[status],
                 "detail": detail,
+            }
+        )
+    if driver is not None and getattr(category, "value", category) in ("pv_inverter", "hybrid_inverter"):
+        out.append(
+            {
+                "capability": "site_export_control",
+                "label": "netto teruglevering van de hele woning regelen",
+                "kind": "control",
+                "status": "NOT_SUPPORTED",
+                "status_label": STATUS_LABELS["NOT_SUPPORTED"],
+                "detail": "SunSpec kent hiervoor geen model; dat doet de exportbegrenzing van de fabrikant met een eigen "
+                          "meter. Energy Manager begrenst wel deze omvormer op basis van uw P1-meting.",
             }
         )
     if driver is not None and driver.manifest.driver_id == "sgready.relay":

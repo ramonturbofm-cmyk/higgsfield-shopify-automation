@@ -306,6 +306,42 @@ async def test_f_battery_and_sunspec_curtailment(lab):
     assert devices.sunspec_limit["ena"] == 0
 
 
+async def test_f_inverter_accepts_the_limit_but_keeps_producing(lab):
+    """Registers take the limit (setting confirmed by the device), production stays above it: the effect check
+    shows that the inverter does not carry the limit out."""
+    from ems.control.authority import _effect, _setting
+    site, devices = lab
+    pv = _drv(SunSpecDriver, site, devices, "pv", "pv_inverter", "library.sunspec",
+              profile_id="energymanager.lab.sunspec_inverter")
+    await pv.connect()
+    devices.fault("pv").ignore_writes = True
+    cmd = Command("pv", CommandAction.PV_LIMIT, 1000)
+    await pv.apply(cmd)                                    # register readback matches: no error
+    site.advance(60)
+    v = await pv.read()
+    assert _setting(cmd, v)["status"] == "confirmed"
+    eff = _effect(cmd, v)
+    assert eff["status"] == "not_seen" and "boven de limiet" in eff["detail"], (eff, v)
+
+
+async def test_e_pv_contact_of_a_heat_pump_boiler(lab):
+    """One potential-free contact: closed = the boiler's own solar-surplus function, open = normal. Device-side timer
+    opens the contact again; no temperature is claimed."""
+    from ems.integrations.shelly.drivers import PVContactRelayDriver
+    site, devices = lab
+    d = _drv(PVContactRelayDriver, site, devices, "boiler", "heat_pump_boiler", "pvcontact.relay", min_state_s=0)
+    await d.connect()
+    await d.apply(Command("boiler", CommandAction.HP_MODE, "boost"))
+    assert site.components["lab_boiler"].relay_on is True and devices.boiler_timer is not None
+    assert (await d.read())["hp_mode"] == "boost"
+    with pytest.raises(DriverError):
+        await d.apply(Command("boiler", CommandAction.HP_MODE, "eco"))
+    await d.release_control()
+    assert site.components["lab_boiler"].relay_on is False
+    assert "dhw_temp_c" not in await d.read()
+    assert Capability.CONTROL_HP_MODE in d.capabilities() and len(d.capabilities()) == 1
+
+
 async def test_f_p1_and_shelly_switch(lab):
     site, devices = lab
     p1 = _drv(HomeWizardP1Driver, site, devices, "p1", "smart_meter", "homewizard.p1", api="v1")

@@ -368,7 +368,7 @@
       "hybrid_inverter"
      ],
      "support": "not_supported",
-     "note": "Geen geverifieerde lokale koppeling in deze versie; er worden geen registers of commando's verzonnen.",
+     "note": "Directe koppeling via SunSpec Modbus alleen als het exacte model en de firmware SunSpec aanbieden: de wizard leest dat zelf uit (modellen 1, 101–103, 120, 123) en toont per functie wat werkt. Fabrikantspecifieke registerkaarten zijn niet geïmplementeerd. Begrenzen geldt voor één omvormer; netto-exportregeling van de woning loopt via de exportbegrenzing van de fabrikant met eigen meter. Een door Solis gepubliceerde, openbare registerkaart is voor deze versie niet geverifieerd.",
      "alternatives": [
       "sunspec",
       "homeassistant"
@@ -390,7 +390,7 @@
       "hybrid_inverter"
      ],
      "support": "not_supported",
-     "note": "Geen geverifieerde lokale koppeling in deze versie; er worden geen registers of commando's verzonnen.",
+     "note": "Directe koppeling via SunSpec Modbus alleen als het exacte model en de firmware SunSpec aanbieden: de wizard leest dat zelf uit (modellen 1, 101–103, 120, 123) en toont per functie wat werkt. Fabrikantspecifieke registerkaarten zijn niet geïmplementeerd. Begrenzen geldt voor één omvormer; netto-exportregeling van de woning loopt via de exportbegrenzing van de fabrikant met eigen meter. GoodWe stelt een ‘third-party EMS protocol’ op aanvraag beschikbaar; niet geïmplementeerd. De open-source bibliotheek ‘goodwe’ (MIT) is beoordeeld, maar gebruikt deels niet-gepubliceerde protocollen en wordt daarom niet voor schrijven gebruikt.",
      "alternatives": [
       "sunspec",
       "homeassistant"
@@ -787,7 +787,7 @@
       "heat_pump"
      ],
      "support": "not_supported",
-     "note": "Geen geverifieerde lokale koppeling in deze versie; er worden geen registers of commando's verzonnen. Heeft uw model een SG Ready-ingang, dan kan het EMS via een relais bedrijfsverzoeken geven.",
+     "note": "Amber heeft een SG Ready-ingang (klemmen SGA/SGB/COM); activeer die met instelling M12.6 volgens de installatiehandleiding. Het EMS geeft dan bedrijfsverzoeken via twee relaiscontacten; de warmtepomp regelt zelf compressor, comfort en beveiliging. Geen setpoint- of vermogensregeling.",
      "alternatives": [
       "sgready",
       "homeassistant"
@@ -935,7 +935,7 @@
       "heat_pump"
      ],
      "support": "not_supported",
-     "note": "Geen lokale interface bekend; de Weheat-API is cloudgebaseerd. Niets lokaal geclaimd.",
+     "note": "De officiële Weheat-API is een cloud-API om uit te lezen en vraagt een client-ID voor derden (aan te vragen bij Weheat); niet geïmplementeerd. Geen gedocumenteerde stuuringang voor derden bekend. Uitlezen kan via Home Assistant.",
      "alternatives": [
       "homeassistant"
      ]
@@ -1476,6 +1476,45 @@
      ]
     }
    ]
+  },
+  {
+   "manufacturer": "Haier",
+   "categories": [
+    "heat_pump_boiler"
+   ],
+   "models": [
+    {
+     "model": "HP150M8 (warmtepompboiler)",
+     "categories": [
+      "heat_pump_boiler"
+     ],
+     "support": "not_supported",
+     "note": "Heeft een PV-/smart-grid-ingang (potentiaalvrij contact) volgens de handleiding; de SG-functie is mogelijk alleen in bepaalde landen vrijgegeven. Via één relaiscontact kan het EMS ‘zonne-overschot gebruiken’ aanvragen; de boiler regelt zelf. De hOn-app heeft geen officiële API. Geen temperatuur zonder aparte sensor.",
+     "alternatives": [
+      "pvcontact",
+      "homeassistant"
+     ]
+    }
+   ]
+  },
+  {
+   "manufacturer": "Dyness",
+   "categories": [
+    "battery"
+   ],
+   "models": [
+    {
+     "model": "AquaVolt (AC-gekoppeld)",
+     "categories": [
+      "battery"
+     ],
+     "support": "not_supported",
+     "note": "Onderzocht: geen openbare lokale API of registerkaart gevonden. Het batterijbeheersysteem (BMS) blijft leidend; het EMS stuurt deze batterij niet. Uitlezen alleen als de fabrikant een gedocumenteerde interface publiceert.",
+     "alternatives": [
+      "homeassistant"
+     ]
+    }
+   ]
   }
  ],
  "routes": [
@@ -1508,6 +1547,17 @@
    ],
    "driver_id": "sgready.relay",
    "note": "Voor warmtepompen met een SG Ready-ingang. Het EMS geeft bedrijfsverzoeken (normaal, aanbevolen aan, …); de warmtepomp regelt zelf zijn compressor. Geen vermogensregeling. Bedrading door een installateur volgens de handleiding van de warmtepomp."
+  },
+  {
+   "id": "pvcontact",
+   "kind": "gateway",
+   "label": "PV-/SG-contact via netwerkrelais (1 contact)",
+   "categories": [
+    "heat_pump_boiler",
+    "heat_pump"
+   ],
+   "driver_id": "pvcontact.relay",
+   "note": "Voor boilers en warmtepompen met één PV- of smart-grid-ingang. Het relais geeft alleen een bedrijfssignaal; het apparaat verwarmt zelf tot zijn hogere setpoint en houdt zijn eigen comfort-, legionella- en vorstbeveiliging. Nooit de netvoeding schakelen. Zonder aparte sensor geen temperatuur."
   },
   {
    "id": "shelly",

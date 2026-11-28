@@ -353,7 +353,8 @@ class LabDevices:
             self.arm("pv")
         elif self.sunspec_limit["ena"] == 0:
             self.expiry.pop("pv", None)
-        self._apply_pv_limit()
+        if not self.fault("pv").ignore_writes:      # fault: registers accept the limit, production ignores it
+            self._apply_pv_limit()
         return None
 
     # --------------------------------------------------------------- HTTP
