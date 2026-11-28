@@ -131,6 +131,20 @@ class BenchHeatPump(_Bench):
         w.hp_on = command.value in ("boost", "forced")
 
 
+class BenchPV(_Bench):
+    manifest = DriverManifest("bench.pv", "Bench PV", "bench", (DeviceCategory.PV_INVERTER,),
+                              frozenset({C.READ_PV_POWER}), simulated=True)
+
+    async def connect(self) -> None:
+        pass
+
+    async def read(self) -> dict[Metric, Any]:
+        return {Metric.PV_POWER_W: self.context.simulator.pv_w}
+
+    async def apply(self, command: Command) -> None:
+        raise NotImplementedError
+
+
 class Fixed:
     """Planner stand-in: returns the decisions the test wants to send this cycle."""
     name = "fixed"
@@ -148,7 +162,7 @@ def decision(device: str, action: CommandAction, value) -> Decision:
 
 def registry() -> DriverRegistry:
     reg = DriverRegistry()
-    for cls in (BenchMeter, BenchCharger, BenchHeatPump):
+    for cls in (BenchMeter, BenchCharger, BenchHeatPump, BenchPV):
         reg.register(cls)
     return reg
 

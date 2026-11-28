@@ -33,6 +33,7 @@ DEMO_CONFIG = {
                     "sim": {"max_charge_w": 6000, "max_discharge_w": 6000, "soc_pct": 45}}},
         {"id": "heatpump", "name": "Warmtepomp", "category": "heat_pump", "driver": "mock.heat_pump", "phase": "L1",
          "params": {"heat_loss_w_per_k": 150, "thermal_capacity_kwh_per_k": 7.5, "thermal_max_w": 6000,
+                    "rated_power_w": 2500,
                     "sim": {"heat_loss_w_per_k": 150, "thermal_capacity_kwh_per_k": 7.5, "thermal_max_w": 6000}}},
         {"id": "ev", "name": "Laadpaal + auto", "category": "ev_charger", "driver": "mock.ev_charger",
          "params": {"charge_mode": "smart", "min_current_a": 6, "max_current_a": 16, "battery_kwh": 60,

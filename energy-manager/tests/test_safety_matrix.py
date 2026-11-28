@@ -110,7 +110,8 @@ async def test_limits_capability_and_soc(rt):
     assert (await _submit(rt, "battery", A.HP_MODE, "boost")).outcome == Outcome.REJECTED      # no capability
     _prepare(rt, "ev")
     gr = await _submit(rt, "ev", A.EV_CURRENT, 40)
-    assert gr.decision.command.value == 16                                   # charger maximum
+    # charger maximum 16 A; the connection guard may lower it further to the room on the busiest phase
+    assert gr.decision.command.value <= 16
     _prepare(rt, "ev")
     assert (await _submit(rt, "ev", A.EV_CURRENT, 3)).outcome == Outcome.REJECTED              # below minimum
 

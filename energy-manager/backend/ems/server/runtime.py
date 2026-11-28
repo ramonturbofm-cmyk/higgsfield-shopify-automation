@@ -16,6 +16,7 @@ stays missing.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import secrets
@@ -230,6 +231,9 @@ class EMSRuntime:
         self.journal = DBJournal(self.db)
         self.engine = EMSEngine(cfg, self.devices, self.controller, self.clock, journal=self.journal, bus=self.bus)
         self.engine.gate.owner_guard = self.nodes.owner_guard
+        # Outstanding load reservations survive a restart (plus the charger's own limit, read back live).
+        self.engine.guard.restore(self.db.kv_get("connection_guard.reservations") or [])
+        self.engine.guard.persist = lambda items: self.db.kv_set("connection_guard.reservations", items)
         self.recorder = HistoryRecorder(self.db, cfg.site.id, self.tariff, min_interval_s=max(10.0, cfg.control.interval_s))
         await self.engine.start()
         await self.engine.observe()
@@ -516,6 +520,7 @@ class EMSRuntime:
         out["grid_meter"].update({"available": snap.grid.available, "age_s": None if age is None else round(age, 2),
                                   "name": self._device_name(sel.device_id) if sel.device_id else None})
         out["features"] = snap.features
+        out["connection_guard"] = dataclasses.asdict(self.engine.guard.status())
         out["flows"] = {
             "grid_w": snap.grid_power_w if snap.grid_valid else None,
             "pv_w": snap.pv_power_w, "battery_w": snap.battery_power_w, "soc_pct": snap.battery_soc_pct,

@@ -18,7 +18,7 @@ export function render(root) {
         const hasSoc = (d.capabilities || []).some((c) => c.id === "read_ev_soc") && d.values?.ev_soc_pct !== undefined;
         const target = hasSoc ? h("input", { type: "number", min: 10, max: 100, value: d.params.target_soc_pct ?? 80 })
           : h("input", { type: "number", min: 0, max: 150, step: 1, value: d.params.session_target_kwh ?? 20 });
-        const phase = state.live?.features?.phase_balancing;
+        const guard = state.live?.connection_guard;
         return h("div", { class: "card" }, h("h3", {}, d.name), h("div", { class: "form" },
           h("label", { class: "f" }, "Laadmodus", mode), h("label", { class: "f" }, "Vertrektijd", dep),
           h("label", { class: "f" }, hasSoc ? "Gewenste SOC bij vertrek (%)" : "Gewenste energie bij vertrek (kWh)", target,
@@ -27,8 +27,9 @@ export function render(root) {
             method: "PUT", body: { params: { charge_mode: mode.value, departure: dep.value, ...(hasSoc ? { target_soc_pct: Number(target.value) } : { session_target_kwh: Number(target.value) }) } } }), "Opgeslagen") }, "Opslaan")),
           h("p", { class: "muted small" }, hasSoc ? "Slim laden plant de goedkoopste momenten zodat de auto bij vertrek de gewenste SOC heeft. "
             : "Slim laden plant de goedkoopste momenten voor de gewenste hoeveelheid energie vóór vertrek. ",
-          phase?.available ? "Fasebewaking is actief: de laadstroom wordt begrensd als een fase van de aansluiting vol dreigt te raken."
-            : `Fasebewaking is niet actief${phase?.reason ? ` (${phase.reason})` : ""}; de laadstroom blijft binnen de ingestelde maximale stroom.`));
+          guard?.mode === "measured" ? `Verbindingsbewaking actief: per fase gemeten; nu vrij ${guard.headroom_a.map((a, i) => `L${i + 1} ${Math.max(0, a).toFixed(1)} A`).join(", ")}.`
+            : guard?.mode === "bound" ? `Verbindingsbewaking met veilige grens: ${guard.reason}.`
+              : `Verbindingsbewaking: ${guard?.reason || "geen netmeting"} — laden wordt niet verhoogd.`));
       }));
     },
   });

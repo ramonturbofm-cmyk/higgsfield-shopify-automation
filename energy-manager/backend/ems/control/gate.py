@@ -9,12 +9,14 @@ hammered with identical writes) and refreshes them periodically.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 
+from ems.control.phase_guard import ConnectionGuard, GuardRejected
 from ems.control.safety import SafetyRejected, SafetyValidator, is_release
 from ems.core.models import Command, CommandAction, Decision
 from ems.devices.manager import DeviceManager
@@ -85,6 +87,9 @@ class CommandGate:
         self.levels = levels
         self.refresh = timedelta(seconds=refresh_s)
         self._last: dict[tuple[str, str], tuple[Command, datetime]] = {}
+        # Last check of the grid connection (per phase) for every command that is really executed.
+        self.guard: ConnectionGuard | None = None
+        self._guard_lock = asyncio.Lock()
 
     def reset(self, device_id: str | None = None) -> None:
         if device_id is None:
@@ -141,6 +146,24 @@ class CommandGate:
             refused = self.owner_guard(cmd, requester)
             if refused:
                 return GateResult(decision, Outcome.REJECTED, None, refused)
+        executes = self.mode != GateMode.DRY_RUN and not (
+            self.mode == GateMode.SIMULATION and not self.devices.is_simulated(cmd.device_id))
+        # A device owned by another node is guarded there: the owner runs the same gate with its own meter.
+        remote = self.devices.config.device(cmd.device_id).driver == "node.remote"
+        if self.guard is not None and executes and not remote:
+            async with self._guard_lock:     # check + reservation are atomic: no two requests take the same room
+                try:
+                    params = self.devices.config.device(cmd.device_id).params
+                    min_a = float(params.get("min_current_a", 6))
+                    guarded, notes = self.guard.check(cmd, now, min_a)
+                except GuardRejected as exc:
+                    return GateResult(decision, Outcome.REJECTED, None, str(exc))
+            if guarded != cmd or notes:
+                decision = Decision(guarded, decision.summary if guarded == cmd else
+                                    f"{decision.summary} → {guarded.describe_nl()}",
+                                    decision.reasons + notes, decision.source, decision.data,
+                                    decision.expected_benefit_eur)
+                cmd = guarded
         prev = self._last.get(cmd.group_key)
         old_value = None if prev is None else (prev[0].action.value, prev[0].value)
         if self._unchanged(cmd, now):

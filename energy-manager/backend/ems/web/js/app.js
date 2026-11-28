@@ -164,6 +164,10 @@ function renderBanner() {
   const live = state.live;
   const items = [];
   if (versionWarning) items.push(h("div", { class: "notice bad", "data-version-mismatch": "1" }, "⚠", h("div", {}, versionWarning)));
+  const cg = live?.connection_guard;
+  if (cg && cg.mode !== "measured" && live?.grid_meter?.status !== "no_primary_grid_meter") items.push(h("div", { class: `notice ${cg.mode === "blocked" ? "bad" : "warn"}`, "data-connection-guard": cg.mode }, "⚠",
+    h("div", {}, h("b", {}, cg.mode === "blocked" ? "Verbindingsbewaking: geen verhoging van verbruik. " : "Verbindingsbewaking: veilige grens actief. "),
+      cg.reason, cg.mode === "bound" ? ` Laadpaal, warmtepomp en batterij krijgen hooguit ${Math.max(0, cg.headroom_a?.[0] ?? 0).toFixed(1)} A extra per fase.` : "")));
   if (live?.failsafe?.active) items.push(h("div", { class: "notice bad" }, "⚠",
     h("div", {}, h("b", {}, "EMS-fallback actief. "), "Alle apparaten draaien op hun eigen regeling. Oorzaak: ", live.failsafe.reason)));
   if (live?.grid_meter?.status === "no_primary_grid_meter") items.push(h("div", { class: "notice warn" }, "ⓘ",

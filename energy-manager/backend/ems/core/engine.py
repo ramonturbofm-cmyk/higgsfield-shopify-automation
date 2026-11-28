@@ -23,6 +23,7 @@ from ems.control.authority import ConfirmationTracker, ControlState, ExecCheck, 
 from ems.control.base import ControlContext, Controller
 from ems.control.gate import CommandGate, GateMode, GateResult, Outcome
 from ems.control.overrides import OverrideManager
+from ems.control.phase_guard import ConnectionGuard
 from ems.control.priority import GridGuard, schedule
 from ems.control.safety import SafetyValidator
 from ems.core.clock import Clock
@@ -82,6 +83,8 @@ class EMSEngine:
         self._counter = itertools.count(1)
         self._rejected: dict[tuple[str, str], tuple] = {}
         self.grid_guard = GridGuard(config)
+        self.guard = ConnectionGuard(config, lambda: self.last_snapshot)
+        self.gate.guard = self.guard
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -153,7 +156,7 @@ class EMSEngine:
             self.heartbeat = now
             return result
 
-        decisions = self.grid_guard.apply(schedule(self.overrides.apply(decisions)), snap)
+        decisions = self.guard.order(self.grid_guard.apply(schedule(self.overrides.apply(decisions)), snap))
         for decision in decisions:
             gr = await self.gate.submit(decision, now)
             result.results.append(gr)
