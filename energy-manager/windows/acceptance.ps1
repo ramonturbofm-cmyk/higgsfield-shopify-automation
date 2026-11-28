@@ -229,9 +229,15 @@ $p1 = Api "/devices" "POST" @{ name = "P1-meter"; category = "smart_meter"; driv
 Start-Sleep -Seconds 6
 $live = Api "/energy/live"
 if ($live.connection_guard.mode -ne "measured") { Fail "connection guard not measuring per phase ($($live.connection_guard.mode): $($live.connection_guard.reason))" }
+# shadow mode needs a decision the EMS showed for this device: a short manual command (shown as "EMS zou ...")
+Api "/overrides" "POST" @{ device = $dev.id; action = "hp_mode"; value = "normal"; duration_min = 5 } | Out-Null
+$allowed = $false
+for ($i = 0; $i -lt 30 -and -not $allowed; $i++) { Start-Sleep -Seconds 2; $allowed = (Api "/devices/$($dev.id)/commissioning").levels.full.allowed }
+if (-not $allowed) { Fail "full control not offered after shadow decision and confirmed write test: $((Api "/devices/$($dev.id)/commissioning").levels.full.reason)" }
 $full = Api "/devices/$($dev.id)/commissioning" "PUT" @{ level = "full"; confirm_text = "Warmtepomp"; takeover_confirmed = $true }
 if ($full.level -ne "full") { Fail "full control after the confirmed write test refused" }
 Start-Sleep -Seconds 6
+Api "/overrides/$($dev.id)" "DELETE" | Out-Null
 Api "/devices/$($dev.id)/commissioning" "PUT" @{ level = "read_only" } | Out-Null
 if ((Api "/devices/$($dev.id)").control_level -ne "read_only") { Fail "control not handed back" }
 Pass "Testomgeving: P1 meter measures per phase (connection guard: measured), heat pump under full control after its confirmed write test, control handed back (read only)"
