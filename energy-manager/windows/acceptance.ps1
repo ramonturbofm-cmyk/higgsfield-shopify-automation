@@ -299,7 +299,11 @@ if ((Api "/settings").site.name -ne "Upgradetest 0.6.1") { Fail "settings lost i
 $devs = @(Api "/devices")
 $kept = $devs | Where-Object { $_.id -eq $added.id }
 if ($devs.Count -ne $devicesOld -or -not $kept) { Fail "devices lost in the upgrade ($($devs.Count) of $devicesOld)" }
-if ($kept.connection.password -ne "********") { Fail "stored device password not kept encrypted after the upgrade" }
+if ($kept.connection.password -ne "********") {
+  $ref = (Select-String -Path (Join-Path $Data "demo\ems.yaml") -Pattern "password:" | ForEach-Object { $_.Line.Trim() }) -join "; "
+  $enc = Test-Path (Join-Path $Data "demo\secrets.enc")
+  Fail "stored device password not kept after the upgrade: connection=$($kept.connection | ConvertTo-Json -Compress); yaml: $ref; secrets.enc: $enc; before upgrade: $($added.connection | ConvertTo-Json -Compress)"
+}
 if ((Get-Content (Join-Path $Data "demo\ems.yaml") -Raw) -match "Upgrade-Geheim-1234") { Fail "device password in plain text in the configuration" }
 $rowsNew = (Api "/history?hours=1&resolution=raw").rows.Count
 if ($rowsNew -lt $rowsOld) { Fail "history lost in the upgrade ($rowsNew < $rowsOld)" }
