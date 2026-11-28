@@ -221,7 +221,12 @@ async def test_mqtt_against_real_broker(tmp_path):
     conf.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\n")
     broker = subprocess.Popen(["mosquitto", "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        await asyncio.sleep(0.5)
+        for _ in range(100):           # wait until the broker really listens (a fixed sleep was racy on CI)
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                await asyncio.sleep(0.1)
         subprocess.run(["mosquitto_pub", "-p", str(port), "-t", "p1/power", "-r", "-m", '{"w": 640}'], check=True)
         drv = GenericMQTTDriver(dev("generic.mqtt", {"host": "127.0.0.1", "port": port, "values": [
             {"metric": "grid_power_w", "topic": "p1/power", "path": "w"}]}), ctx())
