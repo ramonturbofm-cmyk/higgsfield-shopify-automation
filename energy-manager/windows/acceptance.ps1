@@ -283,7 +283,7 @@ if (-not $h -or $h.version -ne "0.6.1") { Fail "0.6.1 did not start ($($h.versio
 Login
 Api "/settings" "PUT" @{ site = @{ name = "Upgradetest 0.6.1" } } | Out-Null
 $added = Api "/devices" "POST" @{ name = "Upgrade-relais"; category = "boiler"; driver = "shelly.switch"; params = @{ rated_power_w = 2000 }; connection = @{ host = "192.0.2.40"; password = "Upgrade-Geheim-1234" } }
-$devicesOld = @(Api "/devices").Count
+$devicesOld = @((Api "/devices") | ForEach-Object { $_ }).Count   # PS 7 returns a JSON list as one object: flatten
 Start-Sleep -Seconds 25
 $rowsOld = (Api "/history?hours=1&resolution=raw").rows.Count
 Pass "0.6.1 installed and used: settings changed, device '$($added.name)' added ($devicesOld devices), $rowsOld history samples"
@@ -296,9 +296,9 @@ Login
 $installed = (Get-ItemProperty $UninstKey).DisplayVersion
 if ($h.version -ne $installed -or (Api "/system/info").build.version -ne $installed) { Fail "running server $($h.version) is not the installed $installed" }
 if ((Api "/settings").site.name -ne "Upgradetest 0.6.1") { Fail "settings lost in the upgrade from 0.6.1" }
-$devs = @(Api "/devices")
+$devs = @((Api "/devices") | ForEach-Object { $_ })
 $kept = $devs | Where-Object { $_.id -eq $added.id }
-if ($devs.Count -ne $devicesOld -or -not $kept) { Fail "devices lost in the upgrade ($($devs.Count) of $devicesOld)" }
+if ($devicesOld -lt 2 -or $devs.Count -ne $devicesOld -or @($kept).Count -ne 1) { Fail "devices lost in the upgrade ($($devs.Count) of $devicesOld; match $(@($kept).Count))" }
 if ($kept.connection.password -ne "********") {
   $ref = (Select-String -Path (Join-Path $Data "demo\ems.yaml") -Pattern "password:" | ForEach-Object { $_.Line.Trim() }) -join "; "
   $enc = Test-Path (Join-Path $Data "demo\secrets.enc")
