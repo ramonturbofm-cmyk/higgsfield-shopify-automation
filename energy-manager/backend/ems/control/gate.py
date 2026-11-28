@@ -104,6 +104,12 @@ class CommandGate:
         entry = self._last.get((device_id, group))
         return entry[0] if entry else None
 
+    def forget(self, device_id: str) -> None:
+        """Drop what was last sent to ``device_id`` (it was unreachable): the next decision is evaluated and sent as
+        new. Nothing is kept to be re-sent later — a command that failed while the device was away is gone."""
+        for key in [k for k in self._last if k[0] == device_id]:
+            del self._last[key]
+
     def _unchanged(self, cmd: Command, now: datetime) -> bool:
         prev = self._last.get(cmd.group_key)
         if prev is None or now - prev[1] >= self.refresh:

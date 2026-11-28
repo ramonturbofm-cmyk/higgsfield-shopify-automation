@@ -126,6 +126,12 @@ class EMSEngine:
         states = await self.devices.poll()
         snap = build_snapshot(self.config, states, now, self.grid_selection.device_id)
         snap.features = feature_availability(self.grid_selection, snap.grid_valid, snap.phase_currents_a is not None)
+        prev = self.last_snapshot
+        if prev is not None:     # a device that comes back gets only what is decided now — nothing from before
+            for dev_id, st in snap.devices.items():
+                old = prev.devices.get(dev_id)
+                if st.usable and old is not None and not old.usable:
+                    self.gate.forget(dev_id)
         self.last_snapshot = snap
         result = TickResult(run_id, snap)
         await self.bus.publish("snapshot", snap)

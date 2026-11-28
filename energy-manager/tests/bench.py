@@ -39,6 +39,7 @@ class World:
         self.received: list[Command] = []
         self.apply_delay_s = 0.0
         self.fail_next: Exception | None = None
+        self.charger_offline = False
 
     # --- physics -------------------------------------------------------------------------------------
     def ev_a(self) -> float:
@@ -98,6 +99,8 @@ class BenchCharger(_Bench):
 
     async def read(self) -> dict[Metric, Any]:
         w = self.context.simulator
+        if w.charger_offline:
+            raise DeviceUnavailableError("laadpaal offline")
         return {Metric.EV_POWER_W: w.ev_a() * V * w.ev_phases, Metric.EV_CONNECTED: True,
                 Metric.EV_CURRENT_LIMIT_A: w.ev_limit_a}
 
@@ -105,6 +108,8 @@ class BenchCharger(_Bench):
         w = self.context.simulator
         if w.apply_delay_s:
             await asyncio.sleep(w.apply_delay_s)
+        if w.charger_offline:
+            raise DeviceUnavailableError("laadpaal offline")
         if w.fail_next is not None:
             exc, w.fail_next = w.fail_next, None
             raise exc
