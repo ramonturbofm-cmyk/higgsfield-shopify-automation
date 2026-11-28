@@ -121,7 +121,12 @@ class ShellySwitchDriver(_ShellyBase):
         self._on = on
 
     async def release_control(self) -> None:
-        return None   # a plain relay has no 'own regulation'; the EMS stops switching it
+        """A plain relay has no 'own regulation'. For an electric boiler the native state is *powered*: its own
+        thermostat and safety cut-out then decide, so hot water stays available without the EMS. Other loads are
+        left as they are; the EMS stops switching them."""
+        if self.config.category == DeviceCategory.BOILER and self._on is not True:
+            await self._client().switch_set(self.channel, True, None)
+            self._on = True
 
     def diagnostics(self) -> dict[str, Any]:
         return dict(self.diag)

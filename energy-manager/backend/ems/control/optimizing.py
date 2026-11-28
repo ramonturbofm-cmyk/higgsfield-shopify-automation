@@ -6,6 +6,8 @@ Per tick:
             without a grid meter only an open-loop limit from the plan is possible
   EV        'smart' -> planned power; other modes -> rule-based logic; always phase guard
   heat pump plan vs. comfort reference -> boost / normal / eco with a minimum dwell time
+  hot water planned heating -> raised setpoint / operating request (SG Ready, PV contact) / switch on;
+            otherwise the device's own setpoint (it keeps its own comfort, legionella and frost protection)
   peak      grid import above the peak limit -> extra battery discharge
 Without a valid plan it falls back to the self-consumption strategy and says so.
 """
@@ -60,6 +62,7 @@ class OptimizingController(Controller):
         out += self._pv(snap, ctx, slot, tz)
         out += self._evs(snap, ctx, slot, tz)
         out += self._heat_pumps(snap, ctx, slot, upcoming, tz)
+        out += self._hot_water(snap, ctx, slot)
         out = self._peak_shaving(snap, ctx, out)
         return out
 
@@ -197,6 +200,11 @@ class OptimizingController(Controller):
                        f"Vertrek {dcfg.params.get('departure', '07:30')}, doel "
                        + (f"{dcfg.params.get('target_soc_pct', 80)}%" if st.get(Metric.EV_SOC_PCT) is not None
                           else f"{dcfg.params.get('session_target_kwh', 0)} kWh deze sessie")]
+            plan = self.service.plan
+            short = ((plan.inputs_summary.get("ev_shortfall_kwh") or {}).get(st.device_id) if plan else None) or 0.0
+            if short > 0.05:
+                reasons.append(f"Doel niet haalbaar vóór vertrek: {short:.1f} kWh tekort — de planning laadt zoveel als "
+                               "kan binnen vermogen en beschikbare tijd".replace(".", ",", 1))
             if snap.features.get("phase_balancing", {}).get("available"):
                 allowed = self.fallback._allowed_current(snap, cfg, dcfg.phase, phases,
                                                          float(st.get(Metric.EV_POWER_W, 0) or 0), max_a)
@@ -245,6 +253,47 @@ class OptimizingController(Controller):
                 reasons.append(f"Gemeten nu: {measured:.0f} W")
             out.append(Decision(Command(st.device_id, CommandAction.HP_MODE, mode), f"Warmtepomp {mode}", reasons,
                                 source=f"controller:{self.name}"))
+        return out
+
+    # ------------------------------------------------------------ hot water
+    def _hot_water(self, snap, ctx, slot) -> list[Decision]:
+        out = []
+        planned_all = slot.get("dhw_w") or {}
+        for st in snap.states(DeviceCategory.HEAT_PUMP_BOILER, DeviceCategory.BOILER):
+            if st.device_id not in planned_all or not st.usable:
+                continue
+            dcfg = ctx.config.device(st.device_id)
+            p = dcfg.params
+            heat = planned_all[st.device_id] > 0
+            stored = (slot.get("dhw_kwh") or {}).get(st.device_id)
+            normal = float(p.get("normal_setpoint_c", 50 if st.category == DeviceCategory.HEAT_PUMP_BOILER else 60))
+            high = float(p.get("setpoint_max_c", 60))
+            why = (f"Planning: nu opwarmen (importprijs {_eur(slot['import_price'])}/kWh"
+                   + (", zonne-overschot" if (slot.get("pv_w") or 0) > (slot.get("load_w") or 0) else "") + ")"
+                   if heat else "Planning: geen extra opwarming nu; de boiler houdt zijn eigen setpoint aan")
+            reasons = [why]
+            if stored is not None:
+                reasons.append(f"Verwachte warmtevoorraad {stored:.1f} kWh boven de laagste kraantemperatuur"
+                               .replace(".", ","))
+            if (t := st.get(Metric.DHW_TEMP_C)) is not None:
+                reasons.append(f"Gemeten watertemperatuur {float(t):.0f} °C")
+            else:
+                reasons.append("Watertemperatuur onbekend (geen sensor): planning gaat uit van het eigen setpoint")
+            if ctx.can(st.device_id, Capability.CONTROL_TEMP_SETPOINT):
+                cmd = Command(st.device_id, CommandAction.TEMP_SETPOINT, high if heat else normal)
+            elif ctx.can(st.device_id, Capability.CONTROL_HP_MODE):
+                allowed = ctx.modes.get(st.device_id) or ["normal", "boost"]
+                mode = "boost" if heat and "boost" in allowed else "normal"
+                if heat and mode != "boost":
+                    reasons.append("stand ‘boost’ is voor dit apparaat niet toegestaan")
+                cmd = Command(st.device_id, CommandAction.HP_MODE, mode)
+                reasons.append("Alleen een bedrijfsverzoek: de boiler beslist zelf of en hoe lang hij verwarmt")
+            elif ctx.can(st.device_id, Capability.CONTROL_SWITCH):
+                cmd = Command(st.device_id, CommandAction.SWITCH, "on" if heat else "off")
+            else:
+                continue
+            out.append(Decision(cmd, f"Warm water: {cmd.describe_nl()}", reasons, source=f"controller:{self.name}",
+                                data={"planned_w": planned_all[st.device_id]}))
         return out
 
     # ---------------------------------------------------------- peak shaving

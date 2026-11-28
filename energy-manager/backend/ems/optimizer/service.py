@@ -19,7 +19,7 @@ from ems.core.config import EMSConfig, ExportMode, StrategyProfile
 from ems.core.models import Capability, DeviceCategory, Metric
 from ems.core.snapshot import SiteSnapshot
 from ems.forecasting.service import SLOT_MIN, Forecast, ForecastService
-from ems.optimizer.model import BatteryModel, EVModel, HeatPumpModel, OptimizerInput, Plan, solve
+from ems.optimizer.model import BatteryModel, DHWModel, EVModel, HeatPumpModel, OptimizerInput, Plan, solve
 from ems.prices.service import PriceSeriesPoint, PriceService, PriceStatus
 from ems.tariffs import TariffEngine
 
@@ -169,6 +169,7 @@ class OptimizerService:
         if inp.heat_pump is None:
             inp.load_w = [lw + hw for lw, hw in zip(load, fc.hp_w[:n], strict=True)]
         inp.evs = self._evs(snap, slots, now, tz, fc)
+        inp.dhws = self._dhws(snap, slots, tz)
         return inp, hp_note
 
     def price_usable(self, pt: PriceSeriesPoint) -> tuple[bool, str]:
@@ -261,6 +262,39 @@ class OptimizerService:
                 need = 0.0
             out.append(EVModel(d.id, avail, max_w, min_w, need, deadline,
                                float(d.params.get("charge_efficiency", 0.9)), cap))
+        return out
+
+    DHW_CONTROLS = (Capability.CONTROL_TEMP_SETPOINT, Capability.CONTROL_HP_MODE, Capability.CONTROL_SWITCH)
+
+    def _dhws(self, snap, slots, tz) -> list[DHWModel]:
+        """Heat-pump boilers and electric boilers with a control: a hot-water buffer each."""
+        out = []
+        for d in self.config.devices_of(DeviceCategory.HEAT_PUMP_BOILER, DeviceCategory.BOILER):
+            caps = self.capabilities.get(d.id, ())
+            if not any(c in caps for c in self.DHW_CONTROLS) or d.params.get("second_route_of"):
+                continue
+            p = d.params
+            hp = d.category == DeviceCategory.HEAT_PUMP_BOILER
+            rated = _param(p, "rated_power_w")
+            if not rated:
+                continue                              # unknown size: not planned (and the guard refuses to start it)
+            per_k = float(_param(p, "volume_l", 200 if hp else 80)) * 1.163 / 1000      # kWh per K
+            lo = float(_param(p, "setpoint_min_c", 45 if hp else 50))
+            normal = float(_param(p, "normal_setpoint_c", 50 if hp else 60))
+            hi = max(normal, float(_param(p, "setpoint_max_c", 60 if hp else 65)))
+            st = snap.devices.get(d.id)
+            temp = None if st is None or not st.usable else st.get(Metric.DHW_TEMP_C)
+            stored = per_k * ((normal if temp is None else float(temp)) - lo)
+            daily = float(_param(p, "daily_draw_kwh", 4.0))
+            draw = []
+            for t in slots:
+                h = t.astimezone(tz).hour + t.astimezone(tz).minute / 60
+                share = 0.35 / 2 if 6.5 <= h < 8.5 else (0.65 / 3 if 18.5 <= h < 21.5 else 0.0)   # per hour
+                draw.append(daily * share * SLOT_MIN / 60)
+            run_slots = max(1, math.ceil(float(_param(p, "min_run_min", 30 if hp else 0)) / SLOT_MIN))
+            out.append(DHWModel(d.id, float(rated), float(_param(p, "cop", 2.8)) if hp else 1.0, stored,
+                                per_k * max(0.0, normal - 5 - lo), per_k * (hi - lo), draw,
+                                float(_param(p, "standby_loss_w", 45)), run_slots, temp is not None))
         return out
 
     # ----------------------------------------------------------------- run

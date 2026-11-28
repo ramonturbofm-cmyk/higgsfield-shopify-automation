@@ -2,6 +2,7 @@
 
 from ems.optimizer.model import (  # noqa: F401
     BatteryModel,
+    DHWModel,
     EVModel,
     HeatPumpModel,
     OptimizerInput,

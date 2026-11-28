@@ -18,7 +18,7 @@ from ems.devices.base import (
     UnsupportedCommandError,
 )
 from ems.devices.registry import register_driver
-from ems.simulator.components import SimBattery, SimEVCharger, SimHeatPump, SimPV
+from ems.simulator.components import SimBattery, SimEVCharger, SimHeatPump, SimHotWaterTank, SimPV
 from ems.simulator.site import MeterState
 
 C = Capability
@@ -220,6 +220,27 @@ class MockHeatPump(MockDriverBase):
     def _apply(self, command: Command) -> None:
         if command.value not in HP_MODES:
             raise UnsupportedCommandError(f"onbekende warmtepompmodus {command.value!r}")
+        self.component.mode = str(command.value)
+
+    async def release_control(self) -> None:
+        await self._guard()
+        self.component.mode = "normal"
+
+
+@register_driver
+class MockHeatPumpBoiler(MockDriverBase):
+    manifest = _manifest("mock.heat_pump_boiler", "Gesimuleerde warmtepompboiler", DeviceCategory.HEAT_PUMP_BOILER,
+                         {C.READ_HP_POWER, C.READ_DHW_TEMP, C.CONTROL_HP_MODE})
+    component_type = SimHotWaterTank
+
+    def _read(self) -> dict[Metric, Any]:
+        tank: SimHotWaterTank = self.component
+        return {Metric.HP_POWER_W: round(tank.output_w, 1), Metric.DHW_TEMP_C: round(tank.tank_c, 2),
+                Metric.HP_MODE: tank.mode}
+
+    def _apply(self, command: Command) -> None:
+        if command.value not in ("normal", "boost"):
+            raise UnsupportedCommandError(f"warmtepompboiler kent alleen normaal/boost, niet {command.value!r}")
         self.component.mode = str(command.value)
 
     async def release_control(self) -> None:

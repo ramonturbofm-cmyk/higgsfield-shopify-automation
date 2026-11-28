@@ -11,6 +11,7 @@ from ems.simulator.components import (
     SimBattery,
     SimEVCharger,
     SimHeatPump,
+    SimHotWaterTank,
     SimPV,
     SimSwitchLoad,
     phase_split,
@@ -108,6 +109,8 @@ class SimulatedSite:
             ev.update(self.env, t)
         for sl in self.of_type(SimSwitchLoad):
             sl.update(self.env, t)
+        for tank in self.of_type(SimHotWaterTank):
+            tank.update(self.env, t)
         if self.lab is not None:
             self.lab.expire(t)
 

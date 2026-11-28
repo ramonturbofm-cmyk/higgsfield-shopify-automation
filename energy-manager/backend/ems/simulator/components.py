@@ -330,3 +330,51 @@ class SimSwitchLoad(Component):
 
     def power_w(self) -> float:
         return self.output_w
+
+
+# -------------------------------------------------------------------- hot water
+@dataclass
+class SimHotWaterTank(Component):
+    """Heat-pump boiler: its own thermostat keeps ``setpoint_c`` (hysteresis 5 K); the 'boost' request (SG Ready /
+    PV contact / raised setpoint) lets it heat to ``boost_setpoint_c``. Tapping follows a morning/evening profile."""
+    rated_w: float = 600.0
+    cop: float = 2.8
+    tank_l: float = 200.0
+    tank_c: float = 50.0
+    setpoint_c: float = 50.0
+    boost_setpoint_c: float = 60.0
+    hysteresis_k: float = 5.0
+    daily_draw_kwh: float = 4.0
+    loss_w: float = 45.0
+    min_run_s: float = 1800.0
+    mode: str = "normal"
+    heating: bool = False
+    output_w: float = 0.0
+    energy_kwh: float = 0.0
+    drawn_kwh: float = 0.0
+    min_tank_c: float = 99.0
+    _run_s: float = 0.0
+    _draw_w: float = 0.0
+
+    def update(self, env: Environment, t: datetime) -> None:
+        local = t.astimezone(env.tz)
+        h = local.hour + local.minute / 60
+        share = 0.35 / 2 if 6.5 <= h < 8.5 else (0.65 / 3 if 18.5 <= h < 21.5 else 0.0)
+        self._draw_w = self.daily_draw_kwh * share * 1000
+        target = self.boost_setpoint_c if self.mode == "boost" else self.setpoint_c
+        if self.tank_c < target - (0.5 if self.mode == "boost" else self.hysteresis_k):
+            self.heating = True
+        elif self.tank_c >= target and self._run_s >= self.min_run_s:
+            self.heating = False
+        self.output_w = self.rated_w if self.heating else 0.0
+
+    def integrate(self, dt: float) -> None:
+        self._run_s = self._run_s + dt if self.heating else 0.0
+        heat_w = self.output_w * self.cop - self._draw_w - self.loss_w
+        self.tank_c += heat_w * dt / (self.tank_l * 4186.0)
+        self.energy_kwh += self.output_w * dt / 3.6e6
+        self.drawn_kwh += self._draw_w * dt / 3.6e6
+        self.min_tank_c = min(self.min_tank_c, self.tank_c)
+
+    def power_w(self) -> float:
+        return self.output_w

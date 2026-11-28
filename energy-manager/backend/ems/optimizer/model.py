@@ -11,6 +11,8 @@ Per slot t (length dt hours), powers in W, energy in kWh:
   house     T_t = T_{t-1} + dt/C*(COP_t*hp - H*(T_{t-1}-Tout_t) + gains_t)
             T_t <= Tmax, T_t + s_min >= Tmin, T_t + s_comf >= Tcomfort
   EV        ev <= Pmax*avail*z, ev >= Pmin*z, sum(ev*dt*eff) + short >= need before deadline
+  hot water E_t = E_{t-1} + COP*p*dt - draw_t - loss*dt,  E_t <= Emax,  E_t + s >= E_comfort,
+            p = P*z (on/off), a start keeps z on for the minimum run time
 Objective (EUR):
   sum dt*(p_imp*g_imp - p_exp*g_exp) + wear*(b_ch+b_dis)*dt/2 + spread*b_grid*dt
   + comfort/peak/EV-shortfall penalties - terminal value of stored energy
@@ -93,6 +95,24 @@ class EVModel:
 
 
 @dataclass
+class DHWModel:
+    """Hot-water buffer (heat-pump boiler or electric boiler). Energies are usable heat in kWh above the lowest
+    tap temperature; the device's own setpoint keeps at least ``comfort_kwh`` (its normal setpoint minus the
+    hysteresis), so the plan can only *add* heat above that — up to ``max_kwh`` (the highest temperature the user
+    allows) — and choose when the device's own heating happens."""
+    device_id: str
+    max_electric_w: float
+    cop: float
+    stored_kwh: float
+    comfort_kwh: float
+    max_kwh: float
+    draw_kwh: list[float]
+    loss_w: float = 40.0
+    min_run_slots: int = 1
+    temp_known: bool = True
+
+
+@dataclass
 class OptimizerInput:
     slots: list[datetime]
     dt_h: float
@@ -108,6 +128,7 @@ class OptimizerInput:
     battery: BatteryModel | None = None
     heat_pump: HeatPumpModel | None = None
     evs: list[EVModel] = field(default_factory=list)
+    dhws: list[DHWModel] = field(default_factory=list)
     price_estimated: list[bool] | None = None
     grid_charge_allowed: list[bool] | None = None   # per slot; False = no battery charging from the grid
     wear_mode: str = "balanced"
@@ -209,6 +230,8 @@ def _baseline_cost(inp: OptimizerInput) -> float:
                 p = min(e.max_w, ev_left[e.device_id] / e.efficiency / dt * 1000)
                 ev_left[e.device_id] -= p * dt / 1000 * e.efficiency
                 demand += p
+        for w in inp.dhws:   # without EMS the device reheats what is tapped and lost, when it is tapped
+            demand += min(w.max_electric_w, (w.draw_kwh[t] / dt * 1000 + w.loss_w) / max(0.5, w.cop))
         net = demand - inp.pv_w[t]
         if b:
             if net < 0:   # surplus -> charge
@@ -274,6 +297,12 @@ def solve(inp: OptimizerInput) -> Plan:
         z = m.var(T, 0, [1 if c >= e.min_w else 0 for c in cap], 0, integer=True)
         short = m.var(1, 0, np.inf, 2.0)[0]           # EUR/kWh not delivered by the deadline
         ev_vars.append((e, p, z, short))
+    dhw_vars = []
+    for w in inp.dhws:
+        z = m.var(T, 0, 1, [1e-7 * (t + 1) for t in range(T)], integer=True)   # tie-breaker: heat earlier
+        stored = m.var(T, -np.inf, w.max_kwh)
+        slack = m.var(T, 0, np.inf, 1.0)          # EUR per kWh below the comfort level: practically forbidden
+        dhw_vars.append((w, z, stored, slack))
     peak = None
     if inp.peak_limit_w is not None:
         peak = m.var(T, 0, np.inf, 1.0 * kw)          # 1 EUR per kWh above the peak limit
@@ -286,6 +315,8 @@ def solve(inp: OptimizerInput) -> Plan:
             terms.append((hp_el[t], -1))
         for _, p, _, _ in ev_vars:
             terms.append((p[t], -1))
+        for w, z, _, _ in dhw_vars:
+            terms.append((z[t], -w.max_electric_w))
         m.con(terms, inp.load_w[t], inp.load_w[t])
         if need_yg[t]:
             m.con([(gi[t], 1), (yg[t], -inp.max_import_w)], hi=0)
@@ -317,6 +348,14 @@ def solve(inp: OptimizerInput) -> Plan:
         for e, p, z, _ in ev_vars:
             m.con([(p[t], 1), (z[t], -e.max_w)], hi=0)
             m.con([(p[t], 1), (z[t], -e.min_w)], lo=0)
+        for w, z, stored, slack in dhw_vars:
+            rhs = -w.draw_kwh[t] - w.loss_w * kw + (w.stored_kwh if t == 0 else 0.0)
+            prev = [] if t == 0 else [(stored[t - 1], -1)]
+            m.con([(stored[t], 1), *prev, (z[t], -w.cop * w.max_electric_w * kw)], rhs, rhs)
+            m.con([(stored[t], 1), (slack[t], 1)], lo=w.comfort_kwh)
+            for k in range(1, w.min_run_slots):        # a start keeps the compressor on for its minimum run time
+                if t + k < T:
+                    m.con([(z[t], 1)] + ([(z[t - 1], -1)] if t > 0 else []) + [(z[t + k], -1)], hi=0)
     if b:
         days = max(T * dt / 24.0, 1.0)   # a short horizon still gets a full day of cycle budget
         m.con([(bd[t], kw) for t in range(T)], hi=b.max_cycles_per_day * b.capacity_kwh * days)
@@ -332,7 +371,8 @@ def solve(inp: OptimizerInput) -> Plan:
     elapsed = time.monotonic() - t0
     summary = {"slots": T, "dt_h": dt, "pv_kwh": round(sum(inp.pv_w) * kw, 2),
                "load_kwh": round(sum(inp.load_w) * kw, 2), "battery": b is not None,
-               "heat_pump": hp is not None, "evs": [e.device_id for e in inp.evs]}
+               "heat_pump": hp is not None, "evs": [e.device_id for e in inp.evs],
+               "hot_water": [w.device_id for w in inp.dhws]}
     if res.x is None:
         log.warning("optimizer found no solution", extra={"status": res.status, "solver_message": res.message})
         return Plan("infeasible" if res.status == 2 else "failed", str(res.message), [], None,
@@ -362,6 +402,8 @@ def solve(inp: OptimizerInput) -> Plan:
             "hp_w": hp_w, "hp_reference_w": hp_ref, "hp_action": action, "hp_action_code": action_code,
             "indoor_c": round(x[tin[t]], 2) if hp else None,
             "ev_w": {e.device_id: round(x[p[t]], 1) + 0.0 for e, p, _, _ in ev_vars},
+            "dhw_w": {w.device_id: round(round(x[z[t]]) * w.max_electric_w, 1) + 0.0 for w, z, _, _ in dhw_vars},
+            "dhw_kwh": {w.device_id: round(x[st[t]], 3) + 0.0 for w, _, st, _ in dhw_vars},
         }
         slots.append(row)
     be = (lambda price: break_even_sell_price(price, b, WEAR_MULTIPLIER.get(inp.wear_mode, 1.0))) if b else None
@@ -372,7 +414,9 @@ def solve(inp: OptimizerInput) -> Plan:
             export_limit_w=(inp.export_limit_w[t] if inp.export_limit_w else None), peak_limit_w=inp.peak_limit_w)
     wear_cost = wear * sum(x[bc[t]] + x[bd[t]] for t in range(T)) * kw / 2 if b else 0.0
     summary.update({"wear_cost_eur": round(wear_cost, 3),
-                    "ev_shortfall_kwh": {e.device_id: round(x[s], 3) for e, _, _, s in ev_vars}})
+                    "ev_shortfall_kwh": {e.device_id: round(x[s], 3) for e, _, _, s in ev_vars},
+                    "dhw_comfort_shortfall_kwh": {w.device_id: round(max(x[sl[t]] for t in range(T)), 3)
+                                                  for w, _, _, sl in dhw_vars}})
     status = "optimal" if res.status == 0 else "feasible"
     return Plan(status, str(res.message), slots, round(energy_cost + wear_cost, 4), round(_baseline_cost(inp), 4),
                 elapsed, float(res.fun), summary)

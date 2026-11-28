@@ -585,6 +585,7 @@ async def test_home_assistant_flow_against_virtual_home_assistant(lab_api):
     ha = next(x for x in routes if x["id"] == "homeassistant")
     assert ha["lab_connection"] == {"url": url, "token": "testomgeving"}
     body = {"name": "Boiler via HA", "category": "boiler", "driver": "homeassistant.entities",
+            "params": {"rated_power_w": 2000},
             "connection": {"url": url, "token": "testomgeving", "exclusive_control_confirmed": True,
                            "values": [{"metric": "load_power_w", "entity_id": "sensor.testwoning_boiler_vermogen"}],
                            "controls": [{"action": "switch", "entity_id": "switch.testwoning_boiler"}]}}

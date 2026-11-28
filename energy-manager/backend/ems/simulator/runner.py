@@ -19,7 +19,7 @@ from ems.core.journal import DecisionJournal
 from ems.devices.base import DriverContext
 from ems.devices.manager import DeviceManager
 from ems.simulator.builder import build_site
-from ems.simulator.components import SimBaseLoad, SimBattery, SimEVCharger, SimHeatPump, SimPV
+from ems.simulator.components import SimBaseLoad, SimBattery, SimEVCharger, SimHeatPump, SimHotWaterTank, SimPV
 from ems.simulator.site import SimulatedSite
 
 ScheduledAction = Callable[["SimulationRunner"], Any]
@@ -51,6 +51,7 @@ class SimulationSummary:
     spot_value_eur: float              # indicative: (import - export) x spot, no tariffs
     commands_sent: int
     failsafe_events: int
+    hot_water_kwh: float = 0.0
 
     def render_nl(self) -> str:
         def pct(v: float | None) -> str:
@@ -60,6 +61,7 @@ class SimulationSummary:
             f"  PV-opwek               {self.pv_kwh:9.2f} kWh   (afgeregeld {self.pv_curtailed_kwh:.2f} kWh)",
             f"  Huisverbruik           {self.base_load_kwh:9.2f} kWh",
             f"  Warmtepomp             {self.heat_pump_kwh:9.2f} kWh",
+            f"  Warmwater              {self.hot_water_kwh:9.2f} kWh",
             f"  Elektrische auto       {self.ev_kwh:9.2f} kWh",
             f"  Netafname              {self.import_kwh:9.2f} kWh",
             f"  Teruglevering          {self.export_kwh:9.2f} kWh",
@@ -163,6 +165,8 @@ class SimulationRunner:
             "base_load_w": round(sum(b.output_w for b in s.of_type(SimBaseLoad)), 1),
             "heat_pump_w": round(sum(h.output_w for h in hps), 1),
             "ev_w": round(sum(e.output_w for e in evs), 1),
+            "hot_water_w": round(sum(w.output_w for w in s.of_type(SimHotWaterTank)), 1),
+            "hot_water_c": round(s.of_type(SimHotWaterTank)[0].tank_c, 2) if s.of_type(SimHotWaterTank) else None,
             "battery_w": round(sum(b.output_w for b in bats), 1),
             "battery_soc_pct": round(sum(b.soc_pct * b.capacity_kwh for b in bats) / cap, 2) if cap else None,
             "grid_w": round(m.power_w, 1),
@@ -180,12 +184,13 @@ class SimulationRunner:
         base = sum(b.energy_kwh for b in s.of_type(SimBaseLoad))
         hp = sum(h.energy_kwh for h in s.of_type(SimHeatPump))
         ev = sum(e.energy_kwh for e in s.of_type(SimEVCharger))
+        dhw = sum(w.energy_kwh for w in s.of_type(SimHotWaterTank))
         bats = s.of_type(SimBattery)
         ch = sum(b.charged_kwh for b in bats)
         dis = sum(b.discharged_kwh for b in bats)
         cap = sum(b.capacity_kwh for b in bats)
         imp, exp = s.meter.import_kwh, s.meter.export_kwh
-        consumption = base + hp + ev
+        consumption = base + hp + ev + dhw
         return SimulationSummary(
             controller=self.engine.controller.name,
             start=self.site.start.isoformat(),
@@ -193,6 +198,7 @@ class SimulationRunner:
             pv_kwh=round(pv, 3),
             pv_curtailed_kwh=round(sum(p.curtailed_kwh for p in s.of_type(SimPV)), 3),
             base_load_kwh=round(base, 3), heat_pump_kwh=round(hp, 3), ev_kwh=round(ev, 3),
+            hot_water_kwh=round(dhw, 3),
             import_kwh=round(imp, 3), export_kwh=round(exp, 3),
             battery_charged_kwh=round(ch, 3), battery_discharged_kwh=round(dis, 3),
             battery_equivalent_full_cycles=round((ch + dis) / 2 / cap, 3) if cap else 0.0,

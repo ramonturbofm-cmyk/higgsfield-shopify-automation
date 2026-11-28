@@ -8,7 +8,7 @@ from typing import Any
 
 from ems.core.config import EMSConfig
 from ems.core.models import DeviceCategory
-from ems.simulator.components import SimBaseLoad, SimBattery, SimEVCharger, SimHeatPump, SimPV
+from ems.simulator.components import SimBaseLoad, SimBattery, SimEVCharger, SimHeatPump, SimHotWaterTank, SimPV
 from ems.simulator.environment import Environment
 from ems.simulator.site import SimulatedSite
 
@@ -17,6 +17,7 @@ _CATEGORY_COMPONENT = {
     DeviceCategory.BATTERY: SimBattery,
     DeviceCategory.HEAT_PUMP: SimHeatPump,
     DeviceCategory.EV_CHARGER: SimEVCharger,
+    DeviceCategory.HEAT_PUMP_BOILER: SimHotWaterTank,
 }
 
 
