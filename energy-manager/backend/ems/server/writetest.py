@@ -79,7 +79,10 @@ def plan(action: CommandAction, current: Any, params: dict, modes: list[str] | N
         lo = float(params.get("min_current_a", 6))
         hi = min(float(x) for x in (params.get("max_current_a", 16), params.get("rated_current_a", 16)))
         cur = float(current)
-        to = cur - 1 if cur - 1 >= lo else (lo if cur < lo else cur + 1)
+        if cur > hi:                    # device limit above the configured maximum: step down to the maximum
+            to = hi
+        else:
+            to = cur - 1 if cur - 1 >= lo else (lo if cur < lo else cur + 1)
         return (Command("", CommandAction.EV_CURRENT, to) if lo <= to <= hi else None), cur
     if action == CommandAction.SWITCH and current in ("on", "off"):
         return Command("", CommandAction.SWITCH, "off" if current == "on" else "on"), current
@@ -153,7 +156,8 @@ async def test_function(rt, device_id: str, action: CommandAction, *, window_s: 
         return done("blocked", "DRY RUN")
     now = rt.now()
     guard = getattr(rt.engine, "guard", None)
-    if guard is not None and rt.config.device(device_id).driver != "node.remote":
+    lowers = change.action == CommandAction.EV_CURRENT and current is not None and float(change.value) <= float(current)
+    if guard is not None and not lowers and rt.config.device(device_id).driver != "node.remote":
         from ems.control.phase_guard import GuardRejected
         try:
             checked, _ = guard.check(change, now, float(params.get("min_current_a", 6)))

@@ -24,7 +24,7 @@ const CONN_LABEL = {
   "homewizard.p1": "HomeWizard lokale API (netwerk)", "dsmr.p1": "P1-kabel (DSMR)", "shelly.switch": "Shelly lokale API (netwerk)",
   "sgready.relay": "SG Ready via netwerkrelais", "homeassistant.entities": "Home Assistant",
   "generic.modbus_tcp": "Modbus TCP (eigen registertoewijzing)", "generic.http_json": "HTTP/JSON (eigen toewijzing)",
-  "generic.mqtt": "MQTT (eigen toewijzing)",
+  "generic.mqtt": "MQTT (eigen toewijzing)", "zaptec.cloud": "Zaptec-cloud — officiële Zaptec-API (internet)",
 };
 const STEPS = ["Soort", "Methode", "Gegevens", "Testen"];
 export const METHODS = [
@@ -80,6 +80,37 @@ function haPicker(form, category) {
   return h("div", { class: "card flat", "data-ha-picker": "1" }, h("b", {}, "Home Assistant-entiteiten kiezen"),
     h("p", { class: "small muted" }, "Vul het adres van uw Home Assistant en een ‘long-lived access token’ in (Home Assistant → Profiel → Beveiliging). Het token wordt versleuteld opgeslagen."),
     h("button", { class: "btn primary", "data-action": "ha-connect", onclick: connect }, "Verbinden en entiteiten ophalen"), out);
+}
+
+/** Zaptec: log in, then choose installation and charger from the lists — no IDs to type. */
+function zaptecPicker(form) {
+  const out = h("div", { "aria-live": "polite" });
+  const connect = async () => {
+    let c;
+    try { c = form.collect().connection; } catch (e) { out.replaceChildren(h("div", { class: "notice bad inline" }, e.message)); return; }
+    if (!c.username || !c.password || c.password === "********") { out.replaceChildren(h("div", { class: "notice warn inline" }, "Vul eerst het e-mailadres en wachtwoord van uw Zaptec-account in.")); return; }
+    out.replaceChildren(h("div", { class: "muted" }, "Inloggen bij Zaptec…"));
+    try {
+      const r = await api("/integrations/zaptec/installations", { method: "POST", body: { username: c.username, password: c.password, api_url: c.api_url || "https://api.zaptec.com" }, timeout: 60000 });
+      const choose = (inst, ch) => {
+        form.set("installation_id", inst.id); form.set("charger_id", ch ? ch.id : "");
+        out.querySelectorAll("[data-zaptec-choice]").forEach((b) => b.classList.toggle("on", b.dataset.zaptecChoice === `${inst.id}/${ch?.id || ""}`));
+        toast(`Gekozen: ${inst.name}${ch ? ` · ${ch.name}` : ""}`);
+      };
+      out.replaceChildren(h("div", { class: "notice good inline" }, `✓ Ingelogd — ${r.installations.length} installatie(s)`),
+        ...r.installations.map((inst) => h("div", { class: "card flat", "data-zaptec-installation": inst.id },
+          h("b", {}, inst.name), h("span", { class: "muted small" }, ` · max ${inst.max_current_a ?? "?"} A per fase · nu beschikbaar ${inst.available_current_a ?? "?"} A · ${inst.mode}`),
+          !inst.can_control ? h("div", { class: "notice warn inline" }, "Dit account mag de laadstroom niet instellen (rol eigenaar of service nodig). Uitlezen kan wel als u eigenaar bent.") : null,
+          !inst.mode_ok ? h("div", { class: "notice warn inline" }, "De installatie staat niet in ‘Default Charging’. Zet dit in het Zaptec-portal (Settings → Power Management → Charging mode); anders volgt Zaptec de ingestelde stroom niet.") : null,
+          inst.ocpp ? h("div", { class: "notice warn inline" }, "Deze installatie staat in OCPP 1.6J-modus en wordt door een OCPP-server bestuurd, niet via de Zaptec-API.") : null,
+          inst.installation_wide ? h("div", { class: "notice inline" }, `De ingestelde stroom geldt voor de hele installatie: ${inst.chargers.length} laadpalen delen hem.`) : null,
+          ...inst.chargers.map((ch) => h("div", { class: "row spread" }, h("span", {}, h("b", {}, ch.name), ` · ${ch.model} · ${ch.serial || ""} · ${ch.online ? ch.state : "offline"}`),
+            h("button", { class: "btn sm", "data-zaptec-choice": `${inst.id}/${ch.id}`, onclick: () => choose(inst, ch) }, "Deze kiezen"))))));
+    } catch (e) { out.replaceChildren(h("div", { class: "notice bad inline" }, e.message)); }
+  };
+  return h("div", { class: "card flat", "data-zaptec-picker": "1" }, h("b", {}, "Zaptec-installatie en laadpaal kiezen"),
+    h("p", { class: "small muted" }, "Log in met het account van de Zaptec-app of het Zaptec-portal. Nodig: internet en de rol eigenaar of service op de installatie; geen Home Assistant, gateway of abonnement. Het wachtwoord wordt versleuteld opgeslagen."),
+    h("button", { class: "btn primary", "data-action": "zaptec-connect", onclick: connect }, "Inloggen en installaties ophalen"), out);
 }
 
 export async function addWizard(root, preset, homewizardFlow) {
@@ -312,6 +343,7 @@ export async function addWizard(root, preset, homewizardFlow) {
       identity?.virtual ? h("p", { class: "small" }, h("span", { class: "pill warn" }, "virtueel apparaat (Testomgeving)")) : null,
       form.el,
       driver.driver_id === "homeassistant.entities" ? haPicker(form, wiz.category) : null,
+      driver.driver_id === "zaptec.cloud" ? zaptecPicker(form) : null,
       isMeter ? h("label", { class: "f check" }, primary, "Gebruiken als primaire netmeter (vervangt een bestaande primaire netmeter)") : null,
       h("div", { class: "row", style: { marginTop: "14px" } }, back(origin), test), result);
     if (isMeter) api("/gridmeter").then((gm) => { primary.checked = !gm.device_id || gm.needs_confirmation; }).catch(() => {});

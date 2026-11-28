@@ -50,7 +50,7 @@ async def lab(monkeypatch):
     site.lab = devices
     site.advance(1)
     await devices.start()
-    assert len(devices.ports) == 9, devices.ports
+    assert len(devices.ports) == 10, devices.ports
     yield site, devices
     await devices.stop()
 
@@ -345,7 +345,7 @@ async def test_c_lab_starts_empty_and_marked(lab_api):
     assert info["profile"] == "lab"
     assert (await c.get("/api/v1/devices")).json() == []                    # the user adds the devices
     lab = (await c.get("/api/v1/lab")).json()
-    assert lab["active"] and len(lab["devices"]) == 9
+    assert lab["active"] and len(lab["devices"]) == 10
 
 
 async def test_c_full_chain_read_only_shadow_limited_full(lab_api):

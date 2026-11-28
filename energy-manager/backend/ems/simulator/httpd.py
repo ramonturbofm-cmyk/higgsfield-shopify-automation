@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qsl, urlsplit
 
 log = logging.getLogger(__name__)
-Handler = Callable[[str, str, dict, dict | None], Awaitable[tuple[int, dict | list | None]]]
+Handler = Callable[[str, str, dict, dict | None], Awaitable[tuple]]   # (status, payload[, extra headers])
 
 
 class MiniHTTPServer:
@@ -39,20 +39,26 @@ class MiniHTTPServer:
             n = int(headers.get("content-length", "0") or 0)
             if n:
                 raw = await asyncio.wait_for(reader.readexactly(min(n, 1_000_000)), 10)
-                body = json.loads(raw or b"null")
+                if "form-urlencoded" in headers.get("content-type", ""):
+                    body = dict(parse_qsl(raw.decode()))
+                else:
+                    body = json.loads(raw or b"null")
             url = urlsplit(target)
             self.last_headers = headers          # read synchronously by handlers that need them (auth)
-            status, payload = await self.handler(method.upper(), url.path, dict(parse_qsl(url.query)), body)
+            res = await self.handler(method.upper(), url.path, dict(parse_qsl(url.query)), body)
+            status, payload = res[0], res[1]
+            extra = res[2] if len(res) > 2 else {}
         except (asyncio.IncompleteReadError, TimeoutError, ValueError, json.JSONDecodeError):
-            status, payload = 400, {"error": "bad request"}
+            status, payload, extra = 400, {"error": "bad request"}, {}
         except Exception:
             log.exception("lab http handler failed")
-            status, payload = 500, {"error": "internal"}
+            status, payload, extra = 500, {"error": "internal"}, {}
         data = b"" if payload is None else json.dumps(payload).encode()
-        reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found",
-                  500: "Internal Server Error"}.get(status, "OK")
+        reason = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+                  429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable"}.get(status, "OK")
+        more = "".join(f"{k}: {v}\r\n" for k, v in extra.items())
         writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\n"
-                     f"Connection: close\r\n\r\n".encode() + data)
+                     f"{more}Connection: close\r\n\r\n".encode() + data)
         try:
             await writer.drain()
         finally:

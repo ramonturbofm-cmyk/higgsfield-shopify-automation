@@ -39,7 +39,8 @@ from ems.simulator.httpd import MiniHTTPServer
 log = logging.getLogger(__name__)
 
 PORTS = {"pv": 15502, "heat_pump": 15503, "battery": 15504, "ev": 15505, "unknown": 15599,
-         "p1": 15580, "sgready": 15581, "boiler": 15582, "homeassistant": 15583}
+         "p1": 15580, "sgready": 15581, "boiler": 15582, "homeassistant": 15583, "zaptec": 15584}
+ZAPTEC_USER, ZAPTEC_PASSWORD = "test@testomgeving.local", "testomgeving"   # virtual Zaptec cloud account
 HA_TOKEN = "testomgeving"   # access token of the virtual Home Assistant (shown on the Testomgeving page)
 # Library profile of each virtual Modbus device (the wizard fills in the port the lab really listens on).
 PROFILE_KEY = {"energymanager.lab.sunspec_inverter": "pv", "energymanager.lab.heat_pump": "heat_pump",
@@ -92,6 +93,7 @@ class LabDevices:
     sim_hp_setpoint_default: float | None = None
     write_log: list = field(default_factory=list)
     ha_changed: dict = field(default_factory=dict)     # entity -> last_updated of the virtual Home Assistant
+    zaptec: Any = None                                 # virtual Zaptec cloud (ems.simulator.zaptec), linked to lab_ev
 
     # ----------------------------------------------------------- helpers
     @property
@@ -442,6 +444,35 @@ class LabDevices:
             return 400, {"message": "service not supported by the virtual Home Assistant"}
         return 404, {"message": "not found"}
 
+    async def http_zaptec(self, method: str, path: str, query: dict, body) -> tuple:
+        """Virtual Zaptec cloud whose one Go 2 is the lab's charger (the same physical device as the Modbus and
+        Home Assistant routes — used to show the duplicate-device check)."""
+        from ems.simulator.zaptec import demo_cloud
+        if self.zaptec is None:
+            self.zaptec = demo_cloud(ZAPTEC_USER, ZAPTEC_PASSWORD)
+        srv = next((s for s in self.servers if getattr(s, "port", None) == self.ports.get("zaptec")), None)
+        headers = dict(srv.last_headers) if srv else {}
+        sim, ev = self.zaptec, self.comp("lab_ev")
+        inst = next(iter(sim.installations.values()))
+        ch = next(iter(sim.chargers.values()))
+        if ev is not None:
+            ch.car_connected, ch.car_max_a, ch.phases = ev.connected, ev.max_current_a, ev.phases
+            ch.car_wants, ch.session_kwh = ev.soc_pct < ev.car_soc_limit_pct, ev.session_kwh
+            sim.balance(inst.id)
+        f = self.fault("zaptec")
+        sim.faults.ignore_updates = f.ignore_writes
+        if f.exception and method == "POST" and path.endswith("/update"):
+            self.write_log.append(("zaptec", path, [body]))
+            return 400, {"title": "update refused (testomgeving)"}, {}
+        before = len(sim.update_log)
+        status, payload, extra = sim.handle(method, path, query, body, headers)
+        if len(sim.update_log) > before:
+            self.write_log.append(("zaptec", path, [body]))
+            if ev is not None and not f.ignore_writes:
+                eff = [a for a in inst.available if a is not None]
+                ev.current_setpoint_a = min(eff) if eff else None
+        return status, payload, extra
+
     def _apply_sg(self) -> None:
         hp: SimHeatPump = self.comp("lab_hp")
         if hp is None:
@@ -513,7 +544,8 @@ class LabDevices:
         for name, handler in (("p1", self.http_p1),
                               ("sgready", lambda *a: self.http_shelly("sgready", *a)),
                               ("boiler", lambda *a: self.http_shelly("boiler", *a)),
-                              ("homeassistant", self.http_homeassistant)):
+                              ("homeassistant", self.http_homeassistant),
+                              ("zaptec", self.http_zaptec)):
             srv = MiniHTTPServer(self._faulty_http(name, handler), port=port_of(name))
             try:
                 await srv.start()
@@ -551,8 +583,9 @@ class LabDevices:
                   "unknown": "Onbekend Modbus-apparaat (geen identiteit)", "p1": "Virtuele P1-meter (HomeWizard API v1)",
                   "sgready": "Virtuele relaismodule voor SG Ready (Shelly Gen2 RPC)",
                   "boiler": "Virtuele boiler via slim relais (Shelly Gen2 RPC)",
-                  "homeassistant": f"Virtuele Home Assistant (REST API, token: {HA_TOKEN})"}
+                  "homeassistant": f"Virtuele Home Assistant (REST API, token: {HA_TOKEN})",
+                  "zaptec": f"Virtuele Zaptec-cloud met één Go 2 (account {ZAPTEC_USER} / {ZAPTEC_PASSWORD})"}
         return [{"key": k, "label": labels[k], "host": "127.0.0.1", "port": p,
                  "protocol": "modbus_tcp" if k in ("pv", "heat_pump", "battery", "ev", "unknown") else "http",
-                 "url": f"http://127.0.0.1:{p}" if k == "homeassistant" else None,
+                 "url": f"http://127.0.0.1:{p}" if k in ("homeassistant", "zaptec") else None,
                  "fault": vars(self.fault(k))} for k, p in self.ports.items()]

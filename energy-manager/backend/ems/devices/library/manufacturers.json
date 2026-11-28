@@ -1053,17 +1053,40 @@
    ],
    "models": [
     {
-     "model": "Go / Pro",
+     "model": "Go / Go 2 (officiële Zaptec-API)",
+     "categories": [
+      "ev_charger"
+     ],
+     "driver_id": "zaptec.cloud",
+     "support": "supported",
+     "functions": [
+      "Laadvermogen en auto aangesloten uitlezen",
+      "Begrensde laadstroom instellen voor de hele Zaptec-installatie, met terugmelding uit de Zaptec-cloud",
+      "Geladen energie deze sessie"
+     ],
+     "requirements": [
+      "Zaptec-account met rol eigenaar of service op de installatie",
+      "Internet (Zaptec-cloud); geen gateway, geen Home Assistant, geen abonnement",
+      "Installatie in ‘Default Charging’-modus"
+     ],
+     "note": "Volgens de officiële documentatie (docs.zaptec.com, api.zaptec.com) gebouwd en getest tegen een eigen simulator van die API — niet op echte hardware. Verhogen hoogstens eens per 15 minuten (Zaptec-richtlijn); verlagen direct.",
+     "alternatives": [
+      "homeassistant"
+     ]
+    },
+    {
+     "model": "Go (fw ≥ 2.4.2.4) / Go 2 (fw ≥ 3.2.1.0) via OCPP 1.6J Smart Charging",
      "categories": [
       "ev_charger"
      ],
      "support": "not_supported",
-     "note": "Geen geverifieerde lokale koppeling in deze versie; er worden geen registers of commando's verzonnen.",
+     "note": "Zaptec ondersteunt OCPP 1.6J Smart Charging als de installatie op een OCPP-centrale server is aangesloten. Energy Manager bevat in deze versie geen OCPP-centrale server; gebruik de Zaptec-API.",
      "alternatives": [
       "homeassistant"
      ]
     }
-   ]
+   ],
+   "note": "Zaptec Go en Go 2 via de officiële Zaptec-API (internet). Zaptec Pro gebruikt dezelfde API, maar is in deze versie niet getest."
   },
   {
    "manufacturer": "Wallbox",

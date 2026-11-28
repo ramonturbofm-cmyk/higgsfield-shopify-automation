@@ -3,30 +3,6 @@
 0.6.1 finding: for Home Assistant the "write test" passed after two read requests without one write.
 """
 
-import itertools
-
-import httpx
-import pytest
-
-_ports = itertools.count(1)
-
-
-@pytest.fixture
-async def lab_api(tmp_path, monkeypatch):
-    from ems.api.app import create_app
-    from ems.server.runtime import EMSRuntime
-
-    monkeypatch.setenv("EMS_LAB_PORT_OFFSET", str(5000 + 200 * next(_ports)))
-    rt = EMSRuntime(tmp_path / "data", mode="demo", profile="lab", env={})
-    await rt.start(loops=False)
-    await rt.tick_once()
-    app = create_app(rt, start_runtime=False)
-    c = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30)
-    r = await c.post("/api/v1/auth/login", json={"username": "demo", "password": "demo"})
-    c.headers["Authorization"] = f"Bearer {r.json()['token']}"
-    yield rt, c
-    await c.aclose()
-    await rt.stop()
 
 
 async def _ha_boiler(rt, c):
@@ -56,15 +32,6 @@ async def test_ha_write_test_only_passes_after_a_real_write_and_restore(lab_api)
     assert funcs["switch"]["outcome"] == "confirmed" and r["evidence"] == "device_readback"
     steps = [x["step"] for x in funcs["switch"]["steps"]]
     assert steps == ["lezen", "schrijven", "terugmelding", "herstellen"]
-
-
-@pytest.fixture
-def fast(monkeypatch):
-    from ems.server import writetest
-    monkeypatch.setattr(writetest, "READBACK_WINDOW_S", 1.0)
-    monkeypatch.setattr(writetest, "POLL_S", 0.1)
-    monkeypatch.setattr(writetest, "WRITE_TIMEOUT_S", 0.6)
-    monkeypatch.setattr(writetest, "READ_TIMEOUT_S", 5.0)
 
 
 async def _fault(c, **f):

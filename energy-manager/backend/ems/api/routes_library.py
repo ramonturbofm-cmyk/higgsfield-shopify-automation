@@ -298,6 +298,33 @@ async def ha_entities(body: HAIn, _: Principal = Depends(installer)) -> dict:
         raise HTTPException(422, str(exc)) from exc
 
 
+class ZaptecIn(BaseModel):
+    username: str = Field(max_length=200)
+    password: str = Field(max_length=500)
+    api_url: str = Field("https://api.zaptec.com", max_length=300)
+
+
+@router.post("/integrations/zaptec/installations", tags=["library"])
+async def zaptec_installations(body: ZaptecIn, _: Principal = Depends(installer)) -> dict:
+    """Wizard step 'kies installatie en laadpaal': log in at Zaptec and list what this account may see.
+    The password is used for this request only (stored encrypted when the device is added)."""
+    from ems.devices.base import DriverError
+    from ems.integrations.zaptec.cloud import ZaptecClient, ZaptecError, describe_installation
+    try:
+        c = ZaptecClient(body.username, body.password, body.api_url)
+        out = []
+        for inst in await c.installations():
+            out.append(describe_installation(inst, await c.chargers(str(inst.get("id")))))
+        if not out:
+            raise HTTPException(422, "Dit Zaptec-account ziet geen installaties. Laat de eigenaar u toegang geven in de "
+                                     "Zaptec-app (Installaties → Toegang).")
+        return {"installations": out}
+    except ZaptecError as exc:
+        raise HTTPException(422, {"message": str(exc), "kind": exc.kind}) from exc
+    except DriverError as exc:
+        raise HTTPException(422, {"message": str(exc), "kind": "offline"}) from exc
+
+
 # ------------------------------------------------------------- Testomgeving
 @router.get("/lab", tags=["testomgeving"])
 async def lab_status(_: Principal = Depends(viewer), rt: EMSRuntime = Depends(get_runtime)) -> dict:
