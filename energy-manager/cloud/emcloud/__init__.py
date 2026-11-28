@@ -3,4 +3,4 @@
 The local EMS (devices, optimizer, safety, history) never depends on this service: a cloud outage,
 an expired licence or a revoked pairing only switches off cloud features."""
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"

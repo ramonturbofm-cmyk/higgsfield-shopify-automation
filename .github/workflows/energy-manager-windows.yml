@@ -110,7 +110,7 @@ jobs:
           "signed" | Set-Content dist\signing.txt
           Remove-Item $pfx
 
-      - name: Windows acceptance test (install, app UI, run, restart, upgrade, uninstall, upgrade from 0.5.0)
+      - name: Windows acceptance test (install, app UI, run, restart, upgrade, measure, control and release, Zaptec, uninstall, upgrade from 0.6.1)
         run: |
           Remove-Item -Recurse -Force "$env:LOCALAPPDATA\EnergyManager" -ErrorAction SilentlyContinue
           python -m pip install "playwright>=1.49"   # drives the installed app's WebView2 over CDP (no browser download)

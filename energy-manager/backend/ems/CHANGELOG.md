@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.7.0 — veilige fasebewaking, bewezen schrijftest, Zaptec rechtstreeks, warm water in de planning (UNSIGNED TEST BUILD)
+
+**Fasebeveiliging (twee fouten uit 0.6.1 nagebootst en opgelost)**
+- Fout 1: zonder fasewaarden kreeg de laadpaal 16 A bij een huis op 21/1/1 A (L1 zou 37 A worden). Nu: ontbrekende,
+  verouderde of onbetrouwbare fasewaarden geven geen extra ruimte; met alleen het totaal rekent het EMS met de
+  bewijsbare grens (alles op één fase), zonder bewijs geen verhoging en lopende verbruikers terug; de reden staat in de app
+- Fout 2: laadpaal 16 A + eenfasige warmtepomp op L1 tegelijk gaf 30 A op L1. Nu: één verbindingsbewaking vlak vóór
+  verzending voor álle bronnen (planning, handmatig, externe API, automatiseringen, nodes), met reservering per fase
+  voor openstaande en nieuwe opdrachten, atomair, ook na een herstart (reserveringen bewaard)
+- Regressietests meten bij de ontvangende testdriver; ze faalden aantoonbaar op 0.6.1
+
+**Schrijftest bewijst uitvoering door het apparaat**
+- Lezen → gedocumenteerde, omkeerbare wijziging → terugmelding door het apparaat (nieuwere tijdstempel) → herstel →
+  terugmelding van het herstel; time-out, geweigerd, verouderde terugmelding en mislukt herstel apart; nooit blind herhalen
+- Volledige regeling per bewezen functie en per apparaat; overname door Energy Manager bewust bevestigen
+- Dashboard: gemeten / verzonden / door het apparaat bevestigde instelling / gemeten effect apart
+
+**Apparaten**
+- Zaptec Go / Go 2 rechtstreeks via de officiële Zaptec-API (geen Home Assistant nodig): inloggen, installatie en
+  laadpaal kiezen, status lezen, begrensde laadstroom met terugmelding, limiet voor de hele installatie zichtbaar,
+  verhogen hoogstens eens per 15 minuten, concurrerende regelaar herkend
+- PV-/SG-contact voor warmtepompboilers (1 relais); SG Ready blijft voor warmtepompen
+- Eén fysiek apparaat, één regelaar: dubbel toegevoegde apparaten herkend; een tweede route blijft alleen-lezen en
+  wordt niet dubbel geteld
+- Omvormer die een limiet accepteert maar niet uitvoert: zichtbaar als "instelling bevestigd, effect niet gezien";
+  begrenzen van één omvormer en exportregeling van de woning apart getoond
+- Catalogus bijgewerkt (Zaptec, Solis/GoodWe via SunSpec, Itho Daalderop Amber, Weheat, Haier HP150M8, Dyness
+  AquaVolt); `tools/catalog_status.py`
+
+**Planning**
+- Warmtepompboiler en elektrische boiler zitten nu echt in de prijs-/zonplanning: warmtevoorraad, tapprofiel,
+  stilstandsverlies, comfortgrens, minimale looptijd; de opdracht gaat per apparaat als setpoint, bedrijfsverzoek of
+  schakelopdracht naar de juiste driver
+- Onhaalbaar vertrekdoel van de auto: tekort zichtbaar in de uitleg
+- Bij teruggeven van de regeling gaat een elektrische boiler op een relais aan (eigen thermostaat)
+
+**Veiligheid**
+- Een apparaat dat terugkomt krijgt alleen wat dan besloten wordt; een opdracht die tijdens de storing mislukte
+  wordt nooit alsnog uitgevoerd; na een herstart worden geen oude opdrachten herhaald
+- Test: wachtwoorden en tokens niet in logs, configuratie-export of onversleutelde back-up
+
+**Windows-acceptatie**: P1 meten, volledige regeling na schrijftest en teruggeven, Zaptec via de virtuele cloud,
+upgrade vanaf de gepubliceerde 0.6.1-installer met instellingen, apparaten (wachtwoord versleuteld) en historie.
+
 ## 0.6.1 — na een update altijd de nieuwe interface; merk/model-catalogus en Home Assistant zonder JSON (UNSIGNED TEST BUILD)
 
 **Reparatie: na een upgrade werd de oude apparatenwizard getoond**

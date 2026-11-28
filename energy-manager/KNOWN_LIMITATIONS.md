@@ -1,4 +1,4 @@
-# Bekende beperkingen — Energy Manager 0.6.1
+# Bekende beperkingen — Energy Manager 0.7.0
 
 Eerlijk overzicht van wat (nog) niet kan of niet bewezen is. Zie ook [AUDIT_REMEDIATION.md](AUDIT_REMEDIATION.md).
 
@@ -8,19 +8,29 @@ Eerlijk overzicht van wat (nog) niet kan of niet bewezen is. Zie ook [AUDIT_REME
   de Modbus-profieldriver en de Home Assistant-brug zijn gebouwd volgens officiële documentatie/standaarden en
   getest tegen de virtuele apparaten van de Testomgeving (echte protocollen op 127.0.0.1) en nagebootste
   API's — niet tegen een fysiek apparaat.
-* **Volledige regeling van echte apparaten is geblokkeerd**: daarvoor moet een profiel/driver op hardware
-  bewezen zijn (`HARDWARE_TESTED`); dat geldt voor geen enkele. Beperkte regeling kan wél waar schrijven
-  officieel gedocumenteerd is (SunSpec model 123, Shelly, SG Ready).
-* **Merken zonder lokale koppeling** in deze versie: Solis, GoodWe, Sungrow, SolaX, Huawei, NIBE S-serie,
-  Daikin Altherma, Weheat (alleen cloud), OCPP-laadpalen, Shelly Gen1. Alternatief: SG Ready of Home Assistant.
-* **Niet geïmplementeerd**: OCPP 1.6J, generieke WebSocket-driver, zoeken op andere nodes (alleen lokaal),
-  Modbus RTU niet getest met echte seriële hardware.
+* **Volledige regeling** van een echt apparaat kan alleen per functie die in de schrijftest door het apparaat zelf is
+  bevestigd (wijziging én herstel teruggemeld), na uw bewuste bevestiging dat Energy Manager de aansturing overneemt.
+  Andere functies blijven beperkt.
+* **Zaptec**: alleen via de Zaptec-cloud (internet en Zaptec-account met rol eigenaar of service). De ingestelde stroom
+  geldt voor de hele Zaptec-installatie. Verhogen hoogstens eens per 15 minuten (Zaptec-richtlijn); verlagen direct.
+  De terugmelding is de installatie-instelling in de Zaptec-cloud, niet een register in de laadpaal. Geen Service Bus:
+  het EMS vraagt de status hoogstens elke 30 s op. Getest tegen een eigen simulator van de API, niet tegen Zaptec zelf.
+* **Merken zonder eigen koppeling** in deze versie: Solis en GoodWe (alleen via SunSpec als het model dat aanbiedt),
+  Sungrow, SolaX, Huawei, NIBE S-serie, Daikin Altherma, Weheat (cloud-API alleen lezen, niet geïmplementeerd),
+  Dyness AquaVolt (geen openbare interface), OCPP-laadpalen, Shelly Gen1. Alternatief: SunSpec, SG Ready/PV-contact
+  of Home Assistant — zie COMPATIBILITY.md.
+* **Niet geïmplementeerd**: OCPP 1.6J (ook niet voor Zaptec), auto-API's (auto-SOC), generieke WebSocket-driver,
+  zoeken op andere nodes (alleen lokaal), Modbus RTU niet getest met echte seriële hardware.
+* **Hetzelfde apparaat via een route zonder identiteit** (Home Assistant-entiteiten, handmatige Modbus-kaart) wordt
+  niet automatisch herkend als dubbel; daarvoor blijft de bevestiging "niet ook rechtstreeks bestuurd" nodig.
 * **Victron GX**: registers uit een community-bron (evcc, MIT); alleen uitlezen, niet geverifieerd.
 * **Home Assistant-brug**: getest met een nagebootste API en de virtuele Home Assistant van de Testomgeving,
   niet met een echte Home Assistant. Een warmtepompmodus via Home Assistant (keuzelijst-opties) is alleen in
   Expert in te stellen.
-* **Schakelbare apparaten** (boiler, relais, stekker) hebben geen automatische regelaar; inbedrijfstelling
-  voorbij de schaduwmodus vraagt eerst een handmatige opdracht of een automatisering.
+* **Schakelbare apparaten** (relais, stekker) zonder boilerfunctie hebben geen automatische regelaar; inbedrijfstelling
+  voorbij de schaduwmodus vraagt eerst een handmatige opdracht of een automatisering. Boilers zitten wél in de planning.
+* **Elektrische boiler op een relais**: valt Energy Manager uit terwijl het relais uit staat, dan blijft het uit tot
+  Energy Manager terug is (bij teruggeven van de regeling gaat het aan). Stel in de Shelly zelf een terugvalstand in.
 * **Testomgeving**: gebruikt vaste poorten 15502–15599 op 127.0.0.1 (verschuifbaar met
   `EMS_LAB_PORT_OFFSET`); bezette poorten = dat virtuele apparaat ontbreekt (staat in het logboek).
 * Raspberry Pi: getest als Docker-image voor arm64 **onder QEMU-emulatie** in CI, niet op een fysieke Pi.
@@ -31,7 +41,14 @@ Eerlijk overzicht van wat (nog) niet kan of niet bewezen is. Zie ook [AUDIT_REME
   aan het eind van de planningshorizon in de batterij zit niet hetzelfde als de optimizer (die een
   eindwaarde gebruikt). Het getal komt wel uit de optimizer, maar is een indicatie, geen garantie.
 * Geen automatische controller-failover (bewust: veiligheid boven snelle overname).
-* Warmtepomp: geen ontdooi-, tapwater- of legionellamodel. De gevraagde modus volgt uit de planning (gepland
+* **Warm water**: het tapprofiel is een schatting (ochtend/avond uit "warmwatergebruik per dag"); zonder
+  temperatuursensor gaat de planning uit van het eigen setpoint van de boiler. Legionella- en vorstprogramma's doet de
+  boiler zelf; Energy Manager blokkeert ze niet (geen SG-stand 1, nooit de voeding schakelen).
+* **Verbindingsbewaking met alleen het netto totaal** rekent alles op één fase: veilig, maar de laadpaal krijgt dan
+  veel minder stroom dan met fasewaarden (bijv. 7 A in plaats van 15 A). Een meter met fasewaarden geeft meer ruimte.
+* Na een nieuwe planning of een configuratiewijziging valt de regeling tot het eerste geplande kwartier terug op
+  zelfconsumptie (zo staat het ook in de uitleg).
+* Warmtepomp (ruimteverwarming): geen ontdooimodel. De gevraagde modus volgt uit de planning (gepland
   t.o.v. eigen regeling) en is een **verzoek**; de uitleg toont planning en meting apart. SG Ready regelt geen
   vermogen.
 * V2H/V2G niet geïmplementeerd.

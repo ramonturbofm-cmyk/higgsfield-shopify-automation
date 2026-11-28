@@ -2,8 +2,9 @@
 # Checks: install, app start + UI in the installed app (WebView2 over CDP), all-in-one background EMS in Demo Mode, backend + database, live data,
 # optimizer, WebSocket, settings save, app close (EMS keeps running), restart via the Windows
 # sign-in autostart entry (simulated reboot), history kept, upgrade over the existing install,
-# Testomgeving (virtual devices over Modbus TCP / SunSpec / HTTP), uninstall (user data kept), and an upgrade
-# from the previous public release 0.5.0 with its UI cached in the app.
+# Testomgeving (virtual devices over Modbus TCP / SunSpec / HTTP; P1 measuring, full control and release; Zaptec
+# via the virtual cloud), uninstall (user data kept), and an upgrade from the previous public release 0.6.1 with
+# configuration, an added device and history.
 # Usage: .\windows\acceptance.ps1 -Installer dist\EnergyManagerSetup-<versie>.exe
 param([Parameter(Mandatory = $true)][string]$Installer)
 $ErrorActionPreference = "Stop"
@@ -222,6 +223,29 @@ if (-not $wt.ok) { Fail "write test on the virtual heat pump failed: $($wt.detai
 $pv = $scan.results | Where-Object { $_.driver_id -eq "library.sunspec" }
 if (-not $pv) { Fail "SunSpec inverter not found" }
 Pass "Testomgeving: $($lab.devices.Count) virtual devices; search recognises exact model; Modbus TCP probe, identity, add, test, shadow and write test OK; SunSpec found"
+# measuring, bounded control and handing control back (virtual P1 meter as primary grid meter)
+$p1port = ($lab.devices | Where-Object { $_.key -eq "p1" }).port
+$p1 = Api "/devices" "POST" @{ name = "P1-meter"; category = "smart_meter"; driver = "homewizard.p1"; primary_grid_meter = $true; connection = @{ host = "127.0.0.1"; port = $p1port; api = "v1" } }
+Start-Sleep -Seconds 6
+$live = Api "/energy/live"
+if ($live.connection_guard.mode -ne "measured") { Fail "connection guard not measuring per phase ($($live.connection_guard.mode): $($live.connection_guard.reason))" }
+$full = Api "/devices/$($dev.id)/commissioning" "PUT" @{ level = "full"; confirm_text = "Warmtepomp"; takeover_confirmed = $true }
+if ($full.level -ne "full") { Fail "full control after the confirmed write test refused" }
+Start-Sleep -Seconds 6
+Api "/devices/$($dev.id)/commissioning" "PUT" @{ level = "read_only" } | Out-Null
+if ((Api "/devices/$($dev.id)").control_level -ne "read_only") { Fail "control not handed back" }
+Pass "Testomgeving: P1 meter measures per phase (connection guard: measured), heat pump under full control after its confirmed write test, control handed back (read only)"
+# Zaptec Go 2 through the (virtual) Zaptec cloud: log in, choose installation and charger, write test
+$zport = ($lab.devices | Where-Object { $_.key -eq "zaptec" }).port
+$zurl = "http://127.0.0.1:$zport"
+$inst = (Api "/integrations/zaptec/installations" "POST" @{ username = "test@testomgeving.local"; password = "testomgeving"; api_url = $zurl }).installations[0]
+if (-not $inst -or $inst.chargers[0].model -ne "Zaptec Go 2") { Fail "Zaptec installation list wrong" }
+$zap = Api "/devices" "POST" @{ name = "Zaptec"; category = "ev_charger"; driver = "zaptec.cloud"; phase = "3P"; params = @{ rated_current_a = 16; min_current_a = 6; max_current_a = 16 }; connection = @{ username = "test@testomgeving.local"; password = "testomgeving"; api_url = $zurl; installation_id = $inst.id; charger_id = $inst.chargers[0].id } }
+if ((Api "/devices/$($zap.id)/test" "POST").reachable -ne $true) { Fail "Zaptec connection test failed" }
+Api "/devices/$($zap.id)/commissioning" "PUT" @{ level = "shadow" } | Out-Null
+$zwt = Api "/devices/$($zap.id)/commissioning/write-test" "POST"
+if (-not $zwt.ok) { Fail "Zaptec write test failed: $($zwt.detail)" }
+Pass "Testomgeving: Zaptec Go 2 via the virtual Zaptec cloud - login, installation and charger chosen, write test confirmed and restored"
 $appProc = StartAppDebug
 $n = AppUi "lab" @()
 StopApp $appProc
@@ -240,36 +264,37 @@ if (Get-ItemProperty $RunKey -Name EnergyManagerEMS -ErrorAction SilentlyContinu
 if (-not (Test-Path (Join-Path $Data "demo\ems.db"))) { Fail "user data was removed by uninstall" }
 Pass "uninstall: program, autostart entry and background EMS removed; user data kept"
 
-# 11. Upgrade from the previous public release (0.5.0) with the old UI cached in the app ---------------------
+# 11. Upgrade from the previous public release (0.6.1) with configuration, an added device and history ---------
 Remove-Item -Recurse -Force $Data, (Join-Path $env:LOCALAPPDATA "nl.energymanager.desktop") -ErrorAction SilentlyContinue
-$old = Join-Path $env:TEMP "EnergyManagerSetup-0.5.0.exe"
-Invoke-WebRequest "https://github.com/ramonturbofm-cmyk/higgsfield-shopify-automation/releases/download/energy-manager-windows/EnergyManagerSetup-0.5.0.exe" -OutFile $old
-if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne "97575a14129c89a62723c27d782aa9ccee1aa6ce42255327139681aa65643541") { Fail "0.5.0 installer checksum mismatch" }
-$p = Start-Process $old -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=autostart,desktopicon", "/LOG=$env:TEMP\em-050.log" -Wait -PassThru
-if ($p.ExitCode -ne 0) { Fail "0.5.0 install failed ($($p.ExitCode))" }
+$old = Join-Path $env:TEMP "EnergyManagerSetup-0.6.1.exe"
+Invoke-WebRequest "https://github.com/ramonturbofm-cmyk/higgsfield-shopify-automation/releases/download/energy-manager-windows/EnergyManagerSetup-0.6.1.exe" -OutFile $old
+if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne "5c27587d64fd05dbab46c3c3f2bd0d395fa688389a34f045116e925314ff5b93") { Fail "0.6.1 installer checksum mismatch" }
+$p = Start-Process $old -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=autostart,desktopicon", "/LOG=$env:TEMP\em-061.log" -Wait -PassThru
+if ($p.ExitCode -ne 0) { Fail "0.6.1 install failed ($($p.ExitCode))" }
 Start-Process (Join-Path $App "server\EnergyManagerService.exe") -ArgumentList "--background", "--demo" | Out-Null
 $h = Healthy
-if (-not $h -or $h.version -ne "0.5.0") { Fail "0.5.0 did not start ($($h.version))" }
+if (-not $h -or $h.version -ne "0.6.1") { Fail "0.6.1 did not start ($($h.version))" }
 Login
-Api "/settings" "PUT" @{ site = @{ name = "Upgradetest 0.5.0" } } | Out-Null
+Api "/settings" "PUT" @{ site = @{ name = "Upgradetest 0.6.1" } } | Out-Null
+$added = Api "/devices" "POST" @{ name = "Upgrade-relais"; category = "boiler"; driver = "shelly.switch"; params = @{ rated_power_w = 2000 }; connection = @{ host = "192.0.2.40"; password = "Upgrade-Geheim-1234" } }
+$devicesOld = @(Api "/devices").Count
 Start-Sleep -Seconds 25
 $rowsOld = (Api "/history?hours=1&resolution=raw").rows.Count
-$appProc = Start-Process (Join-Path $App "Energy Manager.exe") -PassThru      # the 0.5.0 app creates its profile
-Start-Sleep -Seconds 8
-StopApp $appProc
-$edgeProc = StartEdgeOnAppProfile
-$n = AppUi "old-0.5.0" @("--prime-old")
-StopApp $edgeProc
-Pass "0.5.0 installed and used: old wizard opened on the app's WebView2 profile (its files cached), settings changed, $rowsOld history samples"
+Pass "0.6.1 installed and used: settings changed, device '$($added.name)' added ($devicesOld devices), $rowsOld history samples"
 Install
-if (-not (PortClosed 30)) { Fail "installer did not stop the running 0.5.0 EMS" }
+if (-not (PortClosed 30)) { Fail "installer did not stop the running 0.6.1 EMS" }
 StartFromRunKey
 $h = Healthy
-if (-not $h) { Fail "EMS did not start after the upgrade from 0.5.0" }
+if (-not $h) { Fail "EMS did not start after the upgrade from 0.6.1" }
 Login
 $installed = (Get-ItemProperty $UninstKey).DisplayVersion
 if ($h.version -ne $installed -or (Api "/system/info").build.version -ne $installed) { Fail "running server $($h.version) is not the installed $installed" }
-if ((Api "/settings").site.name -ne "Upgradetest 0.5.0") { Fail "settings lost in the upgrade from 0.5.0" }
+if ((Api "/settings").site.name -ne "Upgradetest 0.6.1") { Fail "settings lost in the upgrade from 0.6.1" }
+$devs = @(Api "/devices")
+$kept = $devs | Where-Object { $_.id -eq $added.id }
+if ($devs.Count -ne $devicesOld -or -not $kept) { Fail "devices lost in the upgrade ($($devs.Count) of $devicesOld)" }
+if ($kept.connection.password -ne "********") { Fail "stored device password not kept encrypted after the upgrade" }
+if ((Get-Content (Join-Path $Data "demo\ems.yaml") -Raw) -match "Upgrade-Geheim-1234") { Fail "device password in plain text in the configuration" }
 $rowsNew = (Api "/history?hours=1&resolution=raw").rows.Count
 if ($rowsNew -lt $rowsOld) { Fail "history lost in the upgrade ($rowsNew < $rowsOld)" }
 if (-not (Api "/system/status").database.ok) { Fail "database not ok after the upgrade" }
@@ -278,7 +303,7 @@ if ($procs.Count -ne 1) { Fail "expected exactly one EMS server process, found $
 $appProc = StartAppDebug
 $n = AppUi "upgrade-demo" @("--demo")
 StopApp $appProc
-Pass "upgrade 0.5.0 -> ${installed}: one server process of version ${installed}, settings and history kept ($rowsOld -> $rowsNew samples); the app shows the NEW wizard (4 methods, all categories) despite the cached 0.5.0 files ($n UI checks)"
+Pass "upgrade 0.6.1 -> ${installed}: one server process of version ${installed}; settings, $($devs.Count) devices (password still encrypted) and history kept ($rowsOld -> $rowsNew samples) ($n UI checks)"
 
 Write-Host ""
 Write-Host "WINDOWS ACCEPTANCE: PASS ($($results.Count) checks)" -ForegroundColor Green

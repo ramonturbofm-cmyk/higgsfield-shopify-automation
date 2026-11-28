@@ -3,7 +3,7 @@
 // the network (Raspberry Pi). Servers are probed via GET /api/v1/system/info (public;
 // the server allows the app's origin via CORS); then the server's own web interface
 // is loaded in this window.
-const APP_VERSION = "0.6.1";   // set by tools/set_version.py — must equal the bundled server's version
+const APP_VERSION = "0.7.0";   // set by tools/set_version.py — must equal the bundled server's version
 const LOCAL = "http://127.0.0.1:8080";
 const DEFAULTS = ["http://energy-manager.local:8080", "http://raspberrypi.local:8080", LOCAL];
 const tauri = window.__TAURI__?.core;
