@@ -122,18 +122,21 @@ async def test_full_chain_controller_gateway(cluster):
     assert batt_id in ctl.engine.last_decisions
     pi_dec = gw.db.recent_decisions(10, device="battery")
     assert pi_dec and pi_dec[0]["outcome"] == "sent" and pi_dec[0]["source"] == "node:Mini-PC"
-    assert pi_dec[0]["new_value"] == 6000
+    # At most the device limit; the gateway's connection guard may lower it further with the demo house load
+    # at the wall-clock time of the run (that is the guard doing its job on the node that owns the meter).
+    assert 0 < pi_dec[0]["new_value"] <= 6000
     # The Pi validates on its own, even if a controller sends an out-of-range value directly.
     link = ctl.nodes.links[gid]
     from ems.core.models import Command, CommandAction
     res = await link.command("battery", Command("x", CommandAction.BATTERY_CHARGE, 50000))
-    assert res["command"]["value"] == 6000 and any("Veiligheidscontrole" in n for n in res["notes"])
+    sent = res["command"]["value"]
+    assert 0 < sent <= 6000 and any("Veiligheidscontrole" in n for n in res["notes"])
     for _ in range(3):
         await gw.tick_once()
-    assert gw.engine.last_snapshot.battery_power_w == pytest.approx(6000, rel=0.1)
+    assert gw.engine.last_snapshot.battery_power_w == pytest.approx(sent, rel=0.1)     # the Pi's battery does it
     # Result back: Pi -> controller.
     await ctl.tick_once()
-    assert ctl.engine.last_snapshot.battery_power_w == pytest.approx(6000, rel=0.1)
+    assert ctl.engine.last_snapshot.battery_power_w == pytest.approx(sent, rel=0.1)
     assert batt_id in {k for k in ctl.engine.last_decisions}
 
 

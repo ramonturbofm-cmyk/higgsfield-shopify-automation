@@ -86,8 +86,9 @@ async def lab_api(tmp_path, monkeypatch):
     from ems.api.app import create_app
     from ems.server.runtime import EMSRuntime
 
-    # own port range: test_device_library uses 2000 + 200 n
-    monkeypatch.setenv("EMS_LAB_PORT_OFFSET", str(20000 + 200 * next(_lab_ports)))
+    # Own port range (test_device_library uses 2000 + 200 n), and below the OS ephemeral range (Linux 32768+):
+    # lab ports are 15502..15599 + offset, so the offset stays <= 15800.
+    monkeypatch.setenv("EMS_LAB_PORT_OFFSET", str(9000 + 200 * (next(_lab_ports) % 35)))
     rt = EMSRuntime(tmp_path / "data", mode="demo", profile="lab", env={})
     await rt.start(loops=False)
     await rt.tick_once()
