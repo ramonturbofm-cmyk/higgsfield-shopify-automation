@@ -217,9 +217,9 @@ async def test_mqtt_against_real_broker(tmp_path):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    conf = tmp_path / "m.conf"
-    conf.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\n")
-    broker = subprocess.Popen(["mosquitto", "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    # No config file: the CI runner's mosquitto may not read files in pytest's temp dir ("Unable to open config
+    # file"). With only -p, mosquitto 2.x listens on loopback and allows anonymous local clients.
+    broker = subprocess.Popen(["mosquitto", "-p", str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         for _ in range(100):           # wait until the broker really listens (a fixed sleep was racy on CI)
             try:
@@ -228,7 +228,6 @@ async def test_mqtt_against_real_broker(tmp_path):
             except OSError:
                 assert broker.poll() is None, f"mosquitto stopped: {broker.stderr.read().decode(errors='replace')}"
                 await asyncio.sleep(0.1)
-        # Explicit address: "localhost" may resolve to ::1 first, while the broker only listens on 127.0.0.1.
         subprocess.run(["mosquitto_pub", "-h", "127.0.0.1", "-p", str(port), "-t", "p1/power", "-r",
                         "-m", '{"w": 640}'], check=True)
         drv = GenericMQTTDriver(dev("generic.mqtt", {"host": "127.0.0.1", "port": port, "values": [
