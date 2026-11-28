@@ -175,3 +175,4 @@ tr.now td { background: var(--warn-bg); }
 .wizard ul.functions{margin:6px 0 4px;padding-left:18px}.wizard ul.functions li{margin:1px 0}
 .wizard .model .alternatives{flex-wrap:wrap;gap:6px;align-items:center}
 .wizard .not-listed{margin-top:14px}
+.cmd-states th{font-weight:500;color:var(--muted);padding-right:10px;text-align:left;white-space:nowrap}.cmd{margin:8px 0 12px}

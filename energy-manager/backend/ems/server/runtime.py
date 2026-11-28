@@ -524,6 +524,7 @@ class EMSRuntime:
                                   "name": self._device_name(sel.device_id) if sel.device_id else None})
         out["features"] = snap.features
         out["connection_guard"] = dataclasses.asdict(self.engine.guard.status())
+        out["commands"] = [{**x, "name": self._device_name(x["device_id"])} for x in self.engine.executions.active()]
         out["flows"] = {
             "grid_w": snap.grid_power_w if snap.grid_valid else None,
             "pv_w": snap.pv_power_w, "battery_w": snap.battery_power_w, "soc_pct": snap.battery_soc_pct,

@@ -219,3 +219,35 @@ async def test_heat_pump_without_known_power_is_not_started():
 
 def test_bench_registry_has_pv():
     assert "bench.pv" in {d.manifest.driver_id for d in registry().list()}
+
+
+# ------------------------------------------------------- measured / sent / confirmed / physical effect
+async def test_stationary_car_confirms_the_limit_but_draws_nothing():
+    fixed = Fixed()
+    engine, world, clock = await bench(controller=fixed)
+    world.phase_a = [4.0, 4.0, 4.0]
+    world.ev_drawing = False                                  # car connected but not charging (full / delayed)
+    await tick(engine, clock)
+    fixed.next = [decision("ev", CommandAction.EV_CURRENT, 10)]
+    await tick(engine, clock)
+    await tick(engine, clock)
+    x = next(e for e in engine.executions.for_device("ev") if e["sent"])
+    assert x["sent"]["value"] == 10
+    assert x["setting"]["status"] == "confirmed" and x["setting"]["value"] == 10.0
+    assert x["effect"]["status"] == "not_seen" and "0 W" in x["effect"]["detail"]
+    world.ev_drawing = True                                   # the car starts charging later
+    await tick(engine, clock)
+    x = next(e for e in engine.executions.for_device("ev") if e["sent"])
+    assert x["effect"]["status"] == "seen"
+
+
+async def test_heat_pump_mode_request_has_no_claimed_physical_effect():
+    fixed = Fixed()
+    engine, world, clock = await bench(controller=fixed)
+    world.phase_a = [2.0, 2.0, 2.0]
+    await tick(engine, clock)
+    fixed.next = [decision("hp", CommandAction.HP_MODE, "boost")]
+    await tick(engine, clock)
+    await tick(engine, clock)
+    x = next(e for e in engine.executions.for_device("hp") if e["sent"])
+    assert x["setting"]["status"] == "confirmed" and x["effect"]["status"] == "not_applicable"

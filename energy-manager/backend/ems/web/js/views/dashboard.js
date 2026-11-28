@@ -1,6 +1,6 @@
 import { api, eur, h, on, pct, power, state, svg, temp, time } from "../lib.js";
 
-import { controlStatePill, decisionList, fmtPrice } from "./common.js";
+import { commandStates, controlStatePill, decisionList, fmtPrice } from "./common.js";
 
 // One timeliness label per value, always visible (audit P2-04): never a stale number without a label.
 const FRESH = { GOOD: ["LIVE", "good"], CALCULATED: ["BEREKEND", ""], ESTIMATED: ["GESCHAT", "warn"], FORECAST: ["PROGNOSE", "warn"],
@@ -87,9 +87,10 @@ export async function render(root) {
   const tiles = h("div", { class: "grid cols-6" });
   const nowBox = h("div", { class: "card" });
   const devBox = h("div", { class: "card" });
+  const cmdBox = h("div", { class: "card", "data-commands": "1" });
   const decBox = h("div", {});
   root.append(h("h1", {}, state.settings?.site?.name || "Dashboard"), tiles, h("div", { style: { height: "14px" } }),
-    h("div", { class: "grid cols-2" }, flowBox, h("div", { class: "grid" }, nowBox, devBox)),
+    h("div", { class: "grid cols-2" }, flowBox, h("div", { class: "grid" }, nowBox, cmdBox, devBox)),
     h("h2", {}, "Laatste EMS-beslissingen"), decBox);
 
   const cats = (live) => {
@@ -138,6 +139,16 @@ export async function render(root) {
       live.balance && live.balance.ok === false ? h("div", { class: "notice warn inline" }, "Energiebalans klopt niet: ",
         `${power(live.balance.residual_w)} onverklaard. Mogelijke oorzaken: `, live.balance.hints.join("; ")) : null,
       live.failsafe?.active ? h("div", { class: "notice bad inline" }, "Veilige modus: ", live.failsafe.reason) : null);
+    const POWER = ["ev_power_w", "hp_power_w", "battery_power_w", "pv_power_w", "load_power_w"];
+    const cmds = live.commands || [];
+    cmdBox.replaceChildren(h("h3", {}, "Wat het EMS bedient"),
+      cmds.length ? h("div", {}, cmds.map((x) => {
+        const v = live.devices?.[x.device_id]?.values || {};
+        const k = POWER.find((m) => v[m] !== undefined);
+        return h("div", { class: "cmd" }, h("b", {}, x.name || x.device_id),
+          h("div", { class: "small" }, h("span", { class: "muted" }, "Gemeten nu: "), k ? power(v[k]) : "geen meting"),
+          commandStates(x));
+      })) : h("div", { class: "muted small" }, "Het EMS heeft nog geen opdracht naar een apparaat gestuurd."));
     devBox.replaceChildren(h("h3", {}, "Apparaten"), h("table", {}, h("tbody", {},
       Object.entries(live.devices || {}).map(([id, d]) => h("tr", {},
         h("td", {}, h("a", { href: `#/devices/${id}` }, d.name)),

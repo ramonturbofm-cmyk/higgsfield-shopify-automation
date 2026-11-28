@@ -141,6 +141,9 @@ class Execution:
     measured: dict | None = None     # relevant reading after the write
     status: str = "idle"             # idle | shadow | rejected | sent | confirmed | unconfirmed | no_feedback
     detail: str = ""
+    # Kept apart on purpose: a confirmed setting is not proof that anything physically happened.
+    setting: dict | None = None      # {status: confirmed|pending|no_feedback, value, detail} — device readback
+    effect: dict | None = None       # {status: seen|not_seen|not_applicable|no_measurement, value, detail}
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -153,52 +156,103 @@ def _cmd(c: Command, ts: datetime | None = None) -> dict:
     return d
 
 
-def _confirm(cmd: Command, values: dict) -> tuple[str | None, dict | None, str]:
-    """(status or None if not yet decidable, measured, detail) for a sent command."""
+# Setting as the device reports it back, per action: (metric, tolerance or None for exact match).
+_SETTING = {
+    CommandAction.EV_CURRENT: (Metric.EV_CURRENT_LIMIT_A, 0.99),
+    CommandAction.BATTERY_AUTO: (Metric.BATTERY_MODE, None), CommandAction.BATTERY_STANDBY: (Metric.BATTERY_MODE, None),
+    CommandAction.HP_MODE: (Metric.HP_MODE, None), CommandAction.TEMP_SETPOINT: (Metric.HP_SETPOINT_C, 0.3),
+    CommandAction.PV_LIMIT: (Metric.PV_LIMIT_W, None), CommandAction.SWITCH: (Metric.SWITCH_ON, None),
+    CommandAction.BATTERY_SOC_LIMIT: (Metric.BATTERY_MAX_SOC_PCT, 0.99),
+}
+
+
+def _setting(cmd: Command, values: dict) -> dict:
+    a, v = cmd.action, cmd.value
+    spec = _SETTING.get(a)
+    if spec is None:
+        return {"status": "no_feedback", "value": None, "detail": "apparaat meldt deze instelling niet terug"}
+    metric, tol = spec
+    got = values.get(metric)
+    if got is None:
+        return {"status": "no_feedback", "value": None, "detail": "apparaat meldt deze instelling niet terug"}
+    if a in (CommandAction.BATTERY_AUTO, CommandAction.BATTERY_STANDBY):
+        want: Any = "auto" if a == CommandAction.BATTERY_AUTO else "standby"
+    elif a == CommandAction.SWITCH:
+        want, got = v == "on", bool(got)
+    else:
+        want = v
+    if a == CommandAction.PV_LIMIT:
+        ok = (v is None and got is None) or (v is not None and abs(float(got) - float(v)) <= max(50.0, float(v) * 0.02))
+    elif tol is not None:
+        ok = abs(float(got) - float(want)) <= tol
+    else:
+        ok = str(got) == str(want) if not isinstance(want, bool) else got == want
+    return {"status": "confirmed" if ok else "pending", "value": got,
+            "detail": f"apparaat meldt {got}" + ("" if ok else f" (gevraagd {v})")}
+
+
+def _effect(cmd: Command, values: dict) -> dict:
+    """Is the change physically visible in the measurement?"""
     a, v = cmd.action, cmd.value
     get = values.get
-    match a:
-        case CommandAction.BATTERY_CHARGE | CommandAction.BATTERY_DISCHARGE:
-            p = get(Metric.BATTERY_POWER_W)
-            if p is None:
-                return "no_feedback", None, "apparaat meldt geen batterijvermogen"
-            want = float(v or 0) * (1 if a == CommandAction.BATTERY_CHARGE else -1)
-            ok = abs(want) < 50 or (p * want > 0 and abs(p) >= 0.5 * abs(want))
-            return ("confirmed" if ok else None), {"battery_power_w": p}, f"gemeten {p:.0f} W"
-        case CommandAction.BATTERY_AUTO | CommandAction.BATTERY_STANDBY:
-            m = get(Metric.BATTERY_MODE)
-            if m is None:
-                return "no_feedback", None, "apparaat meldt zijn modus niet"
-            want = "auto" if a == CommandAction.BATTERY_AUTO else "standby"
-            return ("confirmed" if str(m) == want else None), {"battery_mode": m}, f"modus {m}"
-        case CommandAction.EV_CURRENT:
-            lim = get(Metric.EV_CURRENT_LIMIT_A)
-            if lim is None:
-                return "no_feedback", None, "laadpaal meldt geen ingestelde stroom"
-            return ("confirmed" if abs(float(lim) - float(v or 0)) < 1 else None), \
-                {"ev_current_limit_a": lim}, f"ingesteld {lim} A"
-        case CommandAction.PV_LIMIT:
-            p = get(Metric.PV_POWER_W)
-            if p is None:
-                return "no_feedback", None, "omvormer meldt geen vermogen"
-            ok = v is None or p <= float(v) * 1.05 + 50
-            return ("confirmed" if ok else None), {"pv_power_w": p}, f"gemeten {p:.0f} W"
-        case CommandAction.HP_MODE:
-            m = get(Metric.HP_MODE)
-            if m is None:
-                return "no_feedback", None, "warmtepomp meldt haar modus niet"
-            return ("confirmed" if str(m) == str(v) else None), {"hp_mode": m}, f"modus {m}"
-        case CommandAction.TEMP_SETPOINT:
-            s = get(Metric.HP_SETPOINT_C)
-            if s is None:
-                return "no_feedback", None, "apparaat meldt geen setpoint"
-            return ("confirmed" if abs(float(s) - float(v)) < 0.3 else None), {"setpoint_c": s}, f"setpoint {s} °C"
-        case CommandAction.BATTERY_SOC_LIMIT:
-            s = get(Metric.BATTERY_MAX_SOC_PCT)
-            if s is None:
-                return "no_feedback", None, "batterij meldt geen SOC-limiet"
-            return ("confirmed" if abs(float(s) - float(v)) < 1 else None), {"max_soc_pct": s}, f"limiet {s}%"
-    return "no_feedback", None, "geen terugmelding voor deze opdracht"
+    na = {"status": "not_applicable", "value": None}
+    if a in (CommandAction.BATTERY_CHARGE, CommandAction.BATTERY_DISCHARGE):
+        p = get(Metric.BATTERY_POWER_W)
+        if p is None:
+            return {"status": "no_measurement", "value": None, "detail": "geen batterijvermogen gemeten"}
+        want = float(v or 0) * (1 if a == CommandAction.BATTERY_CHARGE else -1)
+        ok = abs(want) < 50 or (p * want > 0 and abs(p) >= 0.5 * abs(want))
+        return {"status": "seen" if ok else "not_seen", "value": p, "detail": f"gemeten {p:.0f} W"}
+    if a == CommandAction.BATTERY_STANDBY:
+        p = get(Metric.BATTERY_POWER_W)
+        if p is None:
+            return {"status": "no_measurement", "value": None, "detail": "geen batterijvermogen gemeten"}
+        return {"status": "seen" if abs(p) < 100 else "not_seen", "value": p, "detail": f"gemeten {p:.0f} W"}
+    if a == CommandAction.EV_CURRENT:
+        p = get(Metric.EV_POWER_W)
+        if p is None:
+            return {"status": "no_measurement", "value": None, "detail": "laadpaal meldt geen laadvermogen"}
+        amps = float(v or 0)
+        if amps <= 0:
+            return {"status": "seen" if p < 100 else "not_seen", "value": p, "detail": f"gemeten {p:.0f} W"}
+        if p < 100:
+            return {"status": "not_seen", "value": p,
+                    "detail": f"gemeten {p:.0f} W — de auto neemt (nog) geen stroom af"}
+        return {"status": "seen", "value": p, "detail": f"gemeten {p:.0f} W"}
+    if a == CommandAction.PV_LIMIT:
+        p = get(Metric.PV_POWER_W)
+        if v is None:
+            return {**na, "detail": "begrenzing opgeheven"}
+        if p is None:
+            return {"status": "no_measurement", "value": None, "detail": "omvormer meldt geen vermogen"}
+        ok = p <= float(v) * 1.05 + 50
+        return {"status": "seen" if ok else "not_seen", "value": p,
+                "detail": f"gemeten {p:.0f} W" + ("" if ok else f" — boven de limiet van {float(v):.0f} W")}
+    if a == CommandAction.SWITCH:
+        p = get(Metric.LOAD_POWER_W)
+        if p is None:
+            return {"status": "no_measurement", "value": None, "detail": "geen vermogensmeting"}
+        ok = (p > 20) if v == "on" else (p < 20)
+        return {"status": "seen" if ok else "not_seen", "value": p, "detail": f"gemeten {p:.0f} W"}
+    if a in (CommandAction.HP_MODE, CommandAction.TEMP_SETPOINT):
+        return {**na, "detail": "de warmtepomp/boiler bepaalt zelf wanneer de compressor draait"}
+    return {**na, "detail": ""}
+
+
+def _confirm(cmd: Command, values: dict) -> tuple[str | None, dict | None, str, dict, dict]:
+    """(status or None if not yet decidable, measured, detail, setting, effect) for a sent command."""
+    setting, effect = _setting(cmd, values), _effect(cmd, values)
+    measured = {"setting": setting.get("value"), "effect": effect.get("value")}
+    if setting["status"] == "confirmed":
+        return "confirmed", measured, setting["detail"], setting, effect
+    if setting["status"] == "no_feedback":
+        if effect["status"] == "seen":
+            return "confirmed", measured, effect.get("detail", ""), setting, effect
+        if effect["status"] in ("not_applicable", "no_measurement"):
+            return "no_feedback", measured, f"{setting['detail']}; {effect.get('detail', '')}".strip("; "), \
+                setting, effect
+        return None, measured, effect.get("detail", ""), setting, effect
+    return None, measured, setting["detail"], setting, effect
 
 
 class ConfirmationTracker:
@@ -227,10 +281,16 @@ class ConfirmationTracker:
             self._sent_at.pop(key, None)
 
     def evaluate(self, values_by_device: dict[str, dict], now: datetime) -> None:
+        # Setting and physical effect keep being updated while the command is active (a car can start later).
+        for key, x in self._x.items():
+            if x.sent is None or key in self._sent_at:
+                continue
+            cmd = Command(x.device_id, CommandAction(x.sent["action"]), x.sent["value"])
+            _st, x.measured, _d, x.setting, x.effect = _confirm(cmd, values_by_device.get(x.device_id, {}))
         for key, at in list(self._sent_at.items()):
             x = self._x[key]
             cmd = Command(x.device_id, CommandAction(x.sent["action"]), x.sent["value"])
-            status, measured, detail = _confirm(cmd, values_by_device.get(x.device_id, {}))
+            status, measured, detail, x.setting, x.effect = _confirm(cmd, values_by_device.get(x.device_id, {}))
             x.measured, x.detail = measured, detail
             if status is not None:
                 x.status = status
@@ -238,6 +298,10 @@ class ConfirmationTracker:
             elif now - at > self.timeout:
                 x.status, x.detail = "unconfirmed", f"apparaat reageert niet zoals gevraagd ({detail})"
                 del self._sent_at[key]
+
+    def active(self) -> list[dict]:
+        """Commands that were sent, with their four separate states (for the dashboard)."""
+        return [x.to_dict() for x in self._x.values() if x.sent is not None]
 
     def for_device(self, device_id: str) -> list[dict]:
         return [x.to_dict() for (d, _), x in self._x.items() if d == device_id]

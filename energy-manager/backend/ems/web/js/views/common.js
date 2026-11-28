@@ -33,6 +33,25 @@ const EXEC_LABEL = { sent: "verzonden — wacht op terugmelding", confirmed: "be
   unconfirmed: "niet bevestigd", no_feedback: "verzonden (apparaat meldt niets terug)", shadow: "niet uitgevoerd",
   rejected: "geweigerd", failed: "mislukt" };
 
+const SETTING_LABEL = { confirmed: "bevestigd door apparaat", pending: "nog niet bevestigd", no_feedback: "apparaat meldt dit niet terug" };
+const EFFECT_LABEL = { seen: "gemeten", not_seen: "niet gemeten", not_applicable: "n.v.t.", no_measurement: "geen meting" };
+
+/** One sent command in four separate facts: measured now, command sent, setting confirmed by the device,
+ *  physical effect measured. A confirmed setting is never shown as proof of an effect. */
+export function commandStates(x) {
+  const pill = (ok, txt) => h("span", { class: `pill ${ok === true ? "good" : ok === false ? "warn" : ""}` }, txt);
+  const s = x.setting || {}, e = x.effect || {};
+  return h("table", { class: "cmd-states small", "data-device": x.device_id }, h("tbody", {},
+    h("tr", {}, h("th", { scope: "row" }, "Opdracht verzonden"), h("td", {}, `${x.sent?.description || "—"}`,
+      x.sent?.ts ? h("span", { class: "muted" }, ` (${new Date(x.sent.ts).toLocaleTimeString("nl-NL")})`) : null)),
+    h("tr", {}, h("th", { scope: "row" }, "Instelling door apparaat"), h("td", {},
+      pill(s.status === "confirmed" ? true : s.status === "pending" ? false : null, SETTING_LABEL[s.status] || "—"),
+      s.detail ? h("span", { class: "muted" }, ` ${s.detail}`) : null)),
+    h("tr", {}, h("th", { scope: "row" }, "Fysiek effect"), h("td", {},
+      pill(e.status === "seen" ? true : e.status === "not_seen" ? false : null, EFFECT_LABEL[e.status] || "—"),
+      e.detail ? h("span", { class: "muted" }, ` ${e.detail}`) : null))));
+}
+
 /** "EMS zou doen" (decision) versus "EMS doet nu" (sent + confirmation), side by side. */
 export function wouldVsDoes(view) {
   const wd = view.ems_would_do;
@@ -43,8 +62,7 @@ export function wouldVsDoes(view) {
         : h("div", { class: "small muted" }, "Nog geen beslissing")),
     h("div", { class: "card flat" }, h("b", {}, "EMS doet nu"),
       does.length ? h("div", { class: "small" }, does.map((x) => h("div", {},
-        `${x.sent?.description || x.validated?.description || ""} — ${EXEC_LABEL[x.status] || x.status}`,
-        x.detail && x.status !== "sent" ? h("span", { class: "muted" }, ` (${x.detail})`) : null)))
+        h("div", {}, `${EXEC_LABEL[x.status] || x.status}`), commandStates(x))))
         : h("div", { class: "small muted" }, ["shadow", "read_only"].includes(view.control_state)
           ? "Niets — dit apparaat wordt niet aangestuurd" : "Geen actieve opdracht")));
 }
