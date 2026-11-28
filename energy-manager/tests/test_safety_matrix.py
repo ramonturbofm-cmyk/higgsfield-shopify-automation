@@ -36,6 +36,9 @@ async def rt(tmp_path):
     r = EMSRuntime(tmp_path / "m", mode="demo", env={})
     await r.start(loops=False)
     await r.tick_once()
+    # This matrix tests levels, the safety validator and device limits. The connection guard (phase room) depends on
+    # the demo house load at the wall-clock time of the run, and has its own tests in test_phase_safety.py.
+    r.engine.gate.guard = None
     yield r
     await r.stop()
 
