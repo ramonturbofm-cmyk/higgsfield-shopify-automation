@@ -1,4 +1,93 @@
-# Testresultaten — Energy Manager 0.6.1
+# Testresultaten — Energy Manager 0.7.0
+
+Alles hieronder is echt uitgevoerd. **Niets is met echte hardware of met uw accounts getest.** Zaptec, Home Assistant,
+HomeWizard, Shelly en de SunSpec-omvormer zijn getest tegen nabootsingen (zie COMPATIBILITY.md voor het niveau per
+functie). De Windows-test draait op een schone Windows-runner in CI en bedient daar de geïnstalleerde app zelf.
+
+## Nagebootste fouten uit 0.6.1 — eerst falend, daarna opgelost
+
+| Fout | Test (meet bij de ontvangende testdriver) | 0.6.1 | 0.7.0 |
+|---|---|---|---|
+| Alleen totaalvermogen: laadpaal kreeg 16 A bij 21/1/1 A → L1 37 A | `test_f1_missing_phase_values_create_no_extra_charging_room`, `test_f1_one_phase_value_missing…` | faalt (commit `d32ebc6`, strict xfail) | slaagt (`f4b97c6`) |
+| Laadpaal 16 A + warmtepomp 8 A op L1 tegelijk → L1 30 A | `test_f2_simultaneous…`, `test_f2_two_concurrent_requests…`, `test_f2_delayed_feedback…` | faalt | slaagt |
+| Home Assistant-schrijftest slaagde na twee leesverzoeken zonder schrijfactie | `test_ha_write_test_only_passes_after_a_real_write_and_restore` | faalt | slaagt (`2322245`) |
+
+## Samenvatting
+
+| Suite | Waar | Resultaat |
+|---|---|---|
+| pytest EMS | ontwikkelomgeving (Linux, Python 3.13, met echte mosquitto 2.0.18) | **444 passed, 0 failed** |
+| ruff | ontwikkelomgeving + CI | geen meldingen |
+| pytest EMS + cloud, Linux; Docker amd64 + arm64 (Raspberry Pi 4/5, onder QEMU); systemd-installatie | CI run 46172195977 (commit `f20bcc1`) | **groen** |
+| pytest EMS op Windows; installer bouwen; acceptatie van de geïnstalleerde app | CI run 46172195987 (commit `f20bcc1`) | **groen — 20/20 PASS** |
+| Hardware | — | **NOT TESTED** |
+
+Nieuwe testbestanden: `test_phase_safety.py` (17), `test_write_test.py` (6), `test_zaptec.py` (24), `test_same_device.py`
+(3), `test_planning.py` (17 incl. parameters), `test_reconnect.py` (4), `test_secret_hygiene.py` (1), plus nieuwe tests
+in `test_device_library.py` (PV-contact, omvormer die de limiet negeert).
+
+Wat de planningstests aantonen: goedkoopste kwartieren gevolgd en vertrekdoel gehaald; onhaalbaar doel met tekort in
+de uitleg; negatieve prijzen (auto en boiler in de negatieve kwartieren, geen teruglevering); ontbrekende prijzen →
+zelfconsumptie met reden; zomer-/wintertijd (42 resp. 50 kwartieren tot 07:30); batterij 14 / 15 / 15,1 % bij 15 %
+reserve in planning én eindcontrole; warmtepompboiler: opwarmmoment verschuift met de prijs, comfortgrens en minimale
+looptijd, opdracht komt bij de juiste driver; apparaat met alleen relaisadvies via de apparaat-API; een volle dag met
+PV, batterij, auto en warm water (energiebalans, fasestroom per stap ≤ 25 A, warmwater nooit uit het net in de
+avondpiek, journaal met reden per apparaat).
+
+## Opgelost onderweg in CI
+
+* `test_mqtt_against_real_broker` faalde op de huidige Linux-runner: mosquitto kon zijn configuratiebestand in de
+  tijdelijke map van pytest niet openen. Nu gestart met alleen `-p <poort>`.
+* `test_full_day…` controleerde op Windows te strikt op uren; nu op wat ertoe doet (zie boven).
+* Veiligheidsmatrix en keten controller→gateway verwachtten exact 6000 W; de demowoning draait op de echte klok en
+  's avonds geeft de verbindingsbewaking terecht minder. Nu: hoogstens de apparaatlimiet, en wat er echt verzonden is.
+* Poortreeks van de Testomgeving in tests weer onder het bereik voor uitgaande verbindingen (Linux 32768+).
+
+## Windows-acceptatie 0.7.0 (schone Windows-runner, CI run 46172195987, commit `f20bcc1`)
+
+```
+PASS  install: files, Start menu entries and autostart entry present
+PASS  Windows app launches (WebView2) and stays open
+PASS  background EMS (no window) runs; database created (sqlite, schema v2)
+PASS  build identity: server 0.7.0+f20bcc1f3789, built 11/28/2026 17:53:26, web assets 5cc01035f95e5cd9
+PASS  live dashboard data: grid 5785 W, EMS status AUTOMATIC
+PASS  optimizer active: 121 planned slots, status optimal
+PASS  installed app (WebView2): frontend = server build, new wizard (Soort -> Methode), 4 methods for all 15 categories, real brands with functions and alternatives (4 UI checks)
+PASS  WebSocket delivers live updates
+PASS  settings saved
+PASS  app closed, EMS keeps running in the background
+PASS  restart via autostart (as after a Windows reboot): settings, mode and history kept (4 -> 5 samples)
+PASS  upgrade over existing install: EMS stopped by installer, data and settings kept
+PASS  version 0.7.0 everywhere; downgrade over a newer version refused (exit code 1), EMS untouched
+PASS  Testomgeving: 10 virtual devices; search recognises exact model; Modbus TCP probe, identity, add, test, shadow and write test OK; SunSpec found
+PASS  Testomgeving: P1 meter measures per phase (connection guard: measured), heat pump under full control after its confirmed write test, control handed back (read only)
+PASS  Testomgeving: Zaptec Go 2 via the virtual Zaptec cloud - login, installation and charger chosen, write test confirmed and restored
+PASS  installed app, Testomgeving: brand/model with Modbus profile, automatic search, SunSpec, P1, Home Assistant via entity lists, edit form, fault injection (11 UI checks)
+PASS  uninstall: program, autostart entry and background EMS removed; user data kept
+PASS  0.6.1 installed and used: settings changed, device 'Upgrade-relais' added (7 devices), 5 history samples
+PASS  upgrade 0.6.1 -> 0.7.0: one server process of version 0.7.0; settings, 7 devices (password still encrypted) and history kept (5 -> 6 samples) (4 UI checks)
+WINDOWS ACCEPTANCE: PASS (20 checks)
+```
+
+Installer: `EnergyManagerSetup-0.7.0.exe` als CI-artefact `EnergyManager-Windows` (run 46172195987, artefact-ID 15274917094,
+zip 71.983.668 bytes, SHA-256 van de zip `f1ea26cdbccf69cc2393236d6d16aefb81d8ea07882912f146cba55edc201d30`). De
+SHA-256 van de .exe zelf wordt pas berekend bij publicatie als downloadlink; vanaf deze branch publiceert de workflow
+niet. **UNSIGNED TEST BUILD.** Installer, versie (0.7.0+f20bcc1f3789) en deze testresultaten komen uit dezelfde build.
+
+Onderweg in de acceptatie gevonden en opgelost (allemaal in het testscript, niet in Energy Manager): volledige regeling
+vraagt terecht eerst een getoonde beslissing in schaduwmodus (nu via een korte handmatige opdracht); PowerShell 7 gaf
+de apparatenlijst als één object terug, waardoor de upgradecontrole niets toetste (nu platgeslagen; het wachtwoord
+bleek na de upgrade wél bewaard en afgeschermd).
+
+## Niet getest
+
+* Echte apparaten en uw accounts (alleen na uw gerichte toestemming); een echte Home Assistant; een echte Zaptec-cloud;
+  Modbus RTU over een echte seriële poort; een fysieke Raspberry Pi (wel arm64 onder QEMU in CI).
+* Handmatig doorklikken door een mens op uw eigen pc.
+
+---
+
+# Eerdere release: 0.6.1
 
 Alles hieronder is echt uitgevoerd. **Niets is met echte hardware getest.** De Windows-test is uitgevoerd op een
 schone Windows-machine in CI (GitHub Actions `windows-latest`) en bedient daar de **geïnstalleerde app zelf**
