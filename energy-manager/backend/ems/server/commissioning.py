@@ -85,9 +85,32 @@ def node_level_problem(rt, device_id: str, level: str) -> str | None:
     missing = missing_control_params(cfg.category, cfg.params)
     if missing:
         return "veiligheidsinstellingen ontbreken: " + ", ".join(missing)
-    if level == "full" and not f["verified"]:
-        return "driver niet op echte hardware bewezen; volledige regeling geblokkeerd"
+    if level == "full" and not (f["verified"] or proven_functions(rt, device_id)):
+        return "nog geen door het apparaat bevestigde schrijftest en geen op hardware getest profiel"
     return None
+
+
+def proven_functions(rt, device_id: str) -> list[str]:
+    """Control functions whose write the device itself confirmed (commissioning write test)."""
+    wt = _kv(rt, device_id, "write_test") or {}
+    return list(wt.get("confirmed") or [])
+
+
+def function_proven(rt, device_id: str, action) -> bool:
+    """May this function run at full control? A virtual/demo device or a hardware-tested profile: yes; otherwise
+    only a function the device confirmed in the write test. Unproven functions run at limited control."""
+    cache = rt.__dict__.setdefault("_proof_cache", {})
+    if device_id not in cache:
+        try:
+            f = driver_facts(rt, device_id)
+        except Exception:   # noqa: BLE001
+            return False
+        cache[device_id] = (bool(f["verified"]), set(proven_functions(rt, device_id)))
+    verified, funcs = cache[device_id]
+    act = getattr(action, "value", action)
+    if act == "battery_auto":
+        act = "battery_standby"
+    return verified or act in funcs
 
 
 def build_view(rt, device_id: str) -> dict:
@@ -114,13 +137,16 @@ def build_view(rt, device_id: str) -> dict:
          "done": not missing, "detail": ("ontbreekt: " + ", ".join(missing)) if missing else "volledig"},
         {"id": "shadow", "label": "Schaduwmodus waargenomen (EMS zou …)", "done": shadow_seen,
          "detail": f"sinds {shadow_since}" if shadow_since else "nog niet in schaduwmodus geweest"},
-        {"id": "write_test", "label": "Schrijftest geslaagd", "done": bool(write_test and write_test.get("ok")),
+        {"id": "write_test", "label": "Schrijftest: wijziging en herstel door het apparaat bevestigd",
+         "done": bool(write_test and write_test.get("ok")),
          "detail": None if write_test is None else write_test.get("detail")},
         {"id": "hardware_verified", "label": "Virtueel apparaat — volledige regeling alleen in de Test-/Demo-omgeving"
-         if f["simulated"] else "Driver bewezen op echte hardware (vereist voor volledige regeling)",
-         "done": f["verified"],
+         if f["simulated"] else "Bewijs per functie (bevestigde schrijftest of op hardware getest profiel)",
+         "done": f["verified"] or bool(proven_functions(rt, device_id)),
          "detail": "Testomgeving (virtueel apparaat)" if f["lab"] else "Demo (gesimuleerd)" if f["mock"] else (
-             "getest" if f["verified"] else "nog niet met echte hardware getest — volledige regeling geblokkeerd")},
+             "profiel op hardware getest" if f["verified"] else
+             ("volledig voor: " + ", ".join(proven_functions(rt, device_id)) + "; overige functies beperkt")
+             if proven_functions(rt, device_id) else "nog geen bewijs — volledige regeling geblokkeerd")},
     ]
     done = {s["id"]: s["done"] for s in steps}
     levels = {}
@@ -140,7 +166,8 @@ def build_view(rt, device_id: str) -> dict:
         elif lvl == "full" and not done["write_test"]:
             why = "eerst een geslaagde schrijftest"
         elif lvl == "full" and not done["hardware_verified"]:
-            why = "deze driver is nog niet op echte hardware bewezen; volledige regeling blijft geblokkeerd"
+            why = ("geen enkele functie is door het apparaat bevestigd en het profiel is niet op hardware getest; "
+                   "volledige regeling blijft geblokkeerd")
         levels[lvl] = {"label": LEVEL_LABELS[lvl], "allowed": not why, "reason": why}
 
     snap = rt.engine.last_snapshot
@@ -149,23 +176,31 @@ def build_view(rt, device_id: str) -> dict:
             "limited_fraction": cfg.limited_fraction, "levels": levels, "procedure": steps,
             "control_capabilities": f["controls"], "last_test": test, "write_test": write_test,
             "full_requires_typed_name": True,
+            "full_requires_takeover": not f["simulated"],
+            "takeover": _kv(rt, device_id, "takeover"),
+            "proven_functions": proven_functions(rt, device_id),
             "actual": {} if st is None else {str(k): v for k, v in st.values.items()},
             "ems_would_do": decision}
 
 
 async def run_write_test(rt, device_id: str, now: datetime) -> dict:
-    """The least invasive real write: hand the device back to its own regulation, then read it again."""
-    md = rt.devices.devices[device_id]
+    """Write test with device readback for every control function (see ``ems.server.writetest``)."""
+    from ems.server import writetest
     f = driver_facts(rt, device_id)
     if not f["writes"]:
-        result = {"ok": False, "ts": now.isoformat(), "detail": "driver kan niet schrijven"}
-    else:
+        result = {"ok": False, "ts": now.isoformat(), "detail": "driver kan niet schrijven", "functions": {},
+                  "confirmed": [], "evidence": "none"}
+    elif f["remote"]:   # the owner node tests its own device and reports what the device confirmed
+        md = rt.devices.devices[device_id]
         try:
-            await asyncio.wait_for(md.driver.release_control(), 15)
-            values = await asyncio.wait_for(md.driver.read(), 15)
-            result = {"ok": True, "ts": now.isoformat(),
-                      "detail": f"teruggezet naar eigen regeling, daarna {len(values)} waarden gelezen"}
-        except Exception as exc:
-            result = {"ok": False, "ts": now.isoformat(), "detail": f"{type(exc).__name__}: {exc}"}
+            result = await md.driver._link().write_test(md.driver.remote_id)
+            result = {k: result.get(k) for k in ("ok", "ts", "detail", "functions", "confirmed", "evidence")}
+            result["detail"] = f"uitgevoerd door de eigenaar-node: {result.get('detail')}"
+        except Exception as exc:   # noqa: BLE001
+            result = {"ok": False, "ts": now.isoformat(), "detail": f"eigenaar-node: {exc}", "functions": {},
+                      "confirmed": [], "evidence": "none"}
+    else:
+        result = await writetest.run(rt, device_id, now)
     await asyncio.to_thread(rt.db.kv_set, f"commissioning.{device_id}.write_test", result)
+    rt.__dict__.get("_proof_cache", {}).pop(device_id, None)
     return result

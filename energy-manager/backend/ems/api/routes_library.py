@@ -315,6 +315,8 @@ class FaultIn(BaseModel):
     offline: bool = False
     exception: int | None = Field(None, ge=1, le=11)
     delay_s: float = Field(0.0, ge=0, le=30)
+    ignore_writes: bool = False
+    stale_reports: bool = False
 
 
 @router.put("/lab/faults/{key}", tags=["testomgeving"])
@@ -325,4 +327,5 @@ async def lab_fault(key: str, body: FaultIn, _: Principal = Depends(installer), 
         raise HTTPException(404, "onbekend virtueel apparaat")
     f = rt.lab.fault(key)
     f.offline, f.exception, f.delay_s = body.offline, body.exception, body.delay_s
+    f.ignore_writes, f.stale_reports = body.ignore_writes, body.stale_reports
     return {"ok": True, "fault": vars(f)}

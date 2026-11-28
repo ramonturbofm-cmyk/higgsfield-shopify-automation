@@ -100,7 +100,7 @@ async def test_full_chain_controller_gateway(cluster):
     await ctl.tick_once()
     assert (await c.post(f"/api/v1/devices/{batt_id}/commissioning/write-test")).json()["ok"]
     r = await c.put(f"/api/v1/devices/{batt_id}/commissioning",
-                    json={"level": "full", "confirm_text": ctl.config.device(batt_id).name})
+                    json={"level": "full", "confirm_text": ctl.config.device(batt_id).name, "takeover_confirmed": True})
     assert r.status_code == 200, r.text
     assert gw.config.device("battery").control_level == "full"
 
@@ -148,7 +148,7 @@ async def test_split_brain_and_partition(cluster, tmp_path):
     await ctl.tick_once()
     assert (await c.post(f"/api/v1/devices/{batt_id}/commissioning/write-test")).json()["ok"]
     r = await c.put(f"/api/v1/devices/{batt_id}/commissioning",
-                    json={"level": "full", "confirm_text": ctl.config.device(batt_id).name})
+                    json={"level": "full", "confirm_text": ctl.config.device(batt_id).name, "takeover_confirmed": True})
     assert r.status_code == 200, r.text
     gw.site.component("battery").soc_pct = 50.0
     await gw.tick_once()

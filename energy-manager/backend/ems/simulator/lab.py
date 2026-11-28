@@ -28,7 +28,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ems.integrations.modbus.codec import encode
@@ -71,8 +71,10 @@ def _str_regs(text: str, regs: int) -> list[int]:
 @dataclass
 class Fault:
     offline: bool = False
-    exception: int | None = None     # Modbus exception code to answer with
+    exception: int | None = None     # Modbus exception code to answer with (HTTP devices: refuse writes)
     delay_s: float = 0.0
+    ignore_writes: bool = False      # accept a write (success answer) but do not carry it out
+    stale_reports: bool = False      # report states with an old timestamp (Home Assistant last_updated)
 
 
 @dataclass
@@ -88,7 +90,8 @@ class LabDevices:
     servers: list = field(default_factory=list)
     ports: dict[str, int] = field(default_factory=dict)
     sim_hp_setpoint_default: float | None = None
-    write_log: list = field(default_factory=list)   # (device, address/channel, values) of every write received
+    write_log: list = field(default_factory=list)
+    ha_changed: dict = field(default_factory=dict)     # entity -> last_updated of the virtual Home Assistant
 
     # ----------------------------------------------------------- helpers
     @property
@@ -368,6 +371,13 @@ class LabDevices:
             return 200, d
         return 404, {"error": "not found"}
 
+    def _ha_stamp(self, out: list[dict]) -> list[dict]:
+        stale = self.fault("homeassistant").stale_reports
+        for st in out:
+            st["last_updated"] = "2000-01-01T00:00:00+00:00" if stale else self.ha_changed.get(
+                st["entity_id"], "2026-01-01T00:00:00+00:00")
+        return out
+
     def _ha_states(self) -> list[dict]:
         """The virtual Home Assistant: a few entities of the test house (Home Assistant REST API format)."""
         site, out = self.site, []
@@ -398,7 +408,7 @@ class LabDevices:
                         "attributes": {"friendly_name": "Testwoning laadstroom", "unit_of_measurement": "A",
                                        "min": 0, "max": 16}})
             sensor("sensor.testwoning_laadpaal_vermogen", "Testwoning laadpaal vermogen", round(ev.output_w, 1), "W", "power")
-        return out
+        return self._ha_stamp(out)
 
     async def http_homeassistant(self, method: str, path: str, query: dict, body) -> tuple[int, Any]:
         srv = next((s for s in self.servers if getattr(s, "port", None) == self.ports.get("homeassistant")), None)
@@ -417,6 +427,12 @@ class LabDevices:
             domain, service = path.split("/")[3:5]
             eid = (body or {}).get("entity_id")
             self.write_log.append(("homeassistant", f"{domain}.{service}", [eid]))
+            f = self.fault("homeassistant")
+            if f.exception:
+                return 400, {"message": "service call refused (testomgeving)"}
+            if f.ignore_writes:
+                return 200, [states.get(eid, {})]
+            self.ha_changed[eid] = datetime.now(UTC).isoformat()
             if eid == "switch.testwoning_boiler" and domain == "switch" and (bo := self.comp("lab_boiler")):
                 bo.relay_on = service == "turn_on"
                 return 200, [states[eid]]

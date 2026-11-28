@@ -119,6 +119,11 @@ class NodeLink:
             raise NodeLinkError(f"{res.get('outcome')}: {res.get('error') or ''}".strip(": "))
         return res
 
+    async def write_test(self, remote_id: str) -> dict:
+        if not self.lease_ok or self.epoch is None:
+            raise NodeLinkError(self.lease_error or self.error or "geen regelrecht (lease) op deze node")
+        return await self._req("POST", f"/devices/{remote_id}/write-test", json={"epoch": self.epoch}, timeout=120)
+
     async def release(self, remote_id: str) -> dict:
         return await self._req("POST", f"/devices/{remote_id}/release")
 

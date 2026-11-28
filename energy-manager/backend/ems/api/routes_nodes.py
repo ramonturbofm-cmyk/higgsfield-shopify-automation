@@ -134,6 +134,24 @@ async def node_device_command(device_id: str, body: RemoteCommand, peer: dict = 
     return await rt.nodes.remote_command(peer, device_id, body.model_dump())
 
 
+class WriteTestBody(BaseModel):
+    epoch: int
+
+
+@router.post("/node/devices/{device_id}/write-test", tags=["nodes"])
+async def node_device_write_test(device_id: str, body: WriteTestBody, peer: dict = Depends(peer_node),
+                                 rt: EMSRuntime = Depends(get_runtime)) -> dict:
+    """The owner node runs the commissioning write test on its own device (proof comes from the device here)."""
+    _local(rt, device_id)
+    reason = rt.nodes.lease.check(peer["node_id"], body.epoch)
+    if reason:
+        raise HTTPException(409, reason)
+    if rt.config.device(device_id).control_level not in ("shadow", "limited", "full"):
+        raise HTTPException(409, "schrijftest pas vanaf schaduwmodus")
+    from ems.server.commissioning import run_write_test
+    return await run_write_test(rt, device_id, rt.now())
+
+
 @router.post("/node/devices/{device_id}/release", tags=["nodes"])
 async def node_device_release(device_id: str, peer: dict = Depends(peer_node),
                               rt: EMSRuntime = Depends(get_runtime)) -> dict:

@@ -479,6 +479,7 @@ class CommissioningIn(BaseModel):
     level: Literal["connection_test", "read_only", "shadow", "limited", "full"]
     limited_fraction: float | None = Field(None, gt=0, le=1)
     confirm_text: str | None = Field(None, max_length=80)   # full control: the device name, typed
+    takeover_confirmed: bool = False    # real device: the user chooses that Energy Manager takes over control
 
 
 @router.post("/devices/{device_id}/commissioning/write-test", tags=["commissioning"])
@@ -500,6 +501,12 @@ async def set_commissioning(device_id: str, body: CommissioningIn, p: Principal 
         raise HTTPException(409, f"{info['label']} niet mogelijk: {info['reason']}")
     if body.level == "full" and (body.confirm_text or "").strip().casefold() != cfg.name.strip().casefold():
         raise HTTPException(409, f"typ de apparaatnaam '{cfg.name}' om volledige regeling te bevestigen")
+    if body.level == "full" and view.get("full_requires_takeover") and not body.takeover_confirmed:
+        raise HTTPException(409, "bevestig dat Energy Manager de aansturing van dit apparaat overneemt (en dat geen "
+                                 "ander systeem, app of automatisering het tegelijk regelt)")
+    if body.level == "full" and view.get("full_requires_takeover"):
+        await asyncio.to_thread(rt.db.kv_set, f"commissioning.{device_id}.takeover",
+                                {"ts": rt.now().isoformat(), "user": p.username})
     if cfg.driver == "node.remote":   # the owner node enforces the level as well
         link = rt.nodes.links.get(cfg.connection.get("node_id"))
         if link is None:

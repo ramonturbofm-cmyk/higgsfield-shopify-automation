@@ -129,6 +129,7 @@ async function detail(root, id) {
   const fmtVal = (k, v) => typeof v === "number" ? `${num(v, Math.abs(v) >= 100 ? 0 : 2)}${ML[k]?.unit ? ` ${ML[k].unit}` : ""}` : v === true ? "ja" : v === false ? "nee" : String(v);
   // Created once: live updates repaint the page and must not wipe what the installer typed.
   const typed = h("input", { "aria-label": "typ de apparaatnaam", autocomplete: "off" });
+  const takeover = h("input", { type: "checkbox", "aria-label": "Energy Manager neemt de aansturing over" });
   const load = async () => {
     [dev, com, report] = await Promise.all([api(`/devices/${id}`), api(`/devices/${id}/commissioning`),
       api(`/devices/${id}/capability-report`).catch(() => null)]);
@@ -194,7 +195,7 @@ async function detail(root, id) {
     typed.placeholder = com.name;
     const levelButtons = Object.entries(com.levels).filter(([k]) => k !== com.level).map(([k, l]) => {
       const go = () => guard(() => api(`/devices/${id}/commissioning`, { method: "PUT",
-        body: { level: k, confirm_text: k === "full" ? typed.value : null } }), `Naar ${l.label}`).then(load);
+        body: { level: k, confirm_text: k === "full" ? typed.value : null, takeover_confirmed: k === "full" && takeover.checked } }), `Naar ${l.label}`).then(load);
       return h("button", { class: `btn sm ${k === "full" ? "danger" : ""}`, disabled: !l.allowed, title: l.reason, onclick: go }, `→ ${l.label}`);
     });
     return h("div", { class: "card" }, h("h3", {}, "Inbedrijfstelling"),
@@ -213,7 +214,15 @@ async function detail(root, id) {
             const r = await api(`/devices/${id}/commissioning/write-test`, { method: "POST" });
             if (!r.ok) throw new Error(`Schrijftest mislukt: ${r.detail}`);
           }, "Schrijftest geslaagd").then(load) }, "Schrijftest uitvoeren"),
-          h("span", { class: "small muted" }, "Zet het apparaat terug op zijn eigen regeling en leest het daarna opnieuw uit.")) : null,
+          h("span", { class: "small muted" }, "Per functie: een kleine, omkeerbare wijziging; het apparaat moet de nieuwe instelling terugmelden; daarna wordt de vorige waarde hersteld en ook die terugmelding gecontroleerd.")) : null,
+        com.write_test?.functions && Object.keys(com.write_test.functions).length ? h("div", { class: "tbl-wrap" }, h("table", { class: "write-test" },
+          h("thead", {}, h("tr", {}, ["Functie", "Uitkomst", "Toelating", "Details"].map((t) => h("th", {}, t)))),
+          h("tbody", {}, Object.entries(com.write_test.functions).map(([fn, r]) => h("tr", { "data-function": fn },
+            h("td", {}, fn), h("td", {}, h("span", { class: `pill ${r.outcome === "confirmed" ? "good" : r.outcome === "skipped" ? "" : "warn"}` }, r.label)),
+            h("td", { class: "small" }, r.outcome === "confirmed" ? "volledig mogelijk" : "hooguit beperkt"),
+            h("td", { class: "small muted" }, r.detail || "")))))) : null,
+        com.levels.full && com.level !== "full" && com.full_requires_takeover ? h("label", { class: "f check" }, takeover,
+          "Ik kies bewust dat Energy Manager de aansturing van dit apparaat overneemt. Geen andere app, regelaar of automatisering stuurt het tegelijk.") : null,
         com.levels.full && com.level !== "full" ? h("label", { class: "f" },
           `Voor volledige regeling: typ de apparaatnaam „${com.name}” ter bevestiging`, typed) : null,
         h("div", { class: "row" }, levelButtons)) : null);

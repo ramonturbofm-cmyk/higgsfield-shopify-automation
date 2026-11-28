@@ -83,6 +83,7 @@ class Metric(StrEnum):
     EV_SESSION_ENERGY_KWH = "ev_session_energy_kwh"
     # Generic loads
     LOAD_POWER_W = "load_power_w"
+    SWITCH_ON = "switch_on"                  # state of a switch/relay as reported by the device
 
 
 # Human label and unit per metric (single source for the UI; raw keys only in Expert mode).
@@ -103,7 +104,8 @@ METRIC_LABELS_NL: dict[str, tuple[str, str]] = {
     "outdoor_temp_c": ("Buitentemperatuur", "°C"), "flow_temp_c": ("Aanvoertemperatuur", "°C"),
     "return_temp_c": ("Retourtemperatuur", "°C"), "dhw_temp_c": ("Tapwatertemperatuur", "°C"),
     "ev_power_w": ("Laadvermogen", "W"), "ev_connected": ("Auto aangesloten", ""), "ev_soc_pct": ("Laadtoestand auto", "%"),
-    "ev_current_limit_a": ("Ingestelde laadstroom", "A"), "ev_session_energy_kwh": ("Geladen deze sessie", "kWh"),
+    "ev_current_limit_a": ("Ingestelde laadstroom", "A"),
+    "switch_on": ("Schakelaar aan", ""), "ev_session_energy_kwh": ("Geladen deze sessie", "kWh"),
     "load_power_w": ("Vermogen", "W"),
 }
 

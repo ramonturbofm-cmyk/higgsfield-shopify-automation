@@ -23,6 +23,7 @@ from ems.core.models import (
     CAPABILITY_METRICS,
     Capability,
     Command,
+    CommandAction,
     DeviceCategory,
     Metric,
 )
@@ -131,6 +132,28 @@ class DeviceDriver(ABC):
 
     def supports(self, command: Command) -> bool:
         return ACTION_CAPABILITY[command.action] in self.device_capabilities()
+
+    # Setting each control reports back (commissioning write test, confirmation of commands).
+    READBACK: ClassVar[dict[CommandAction, Metric]] = {
+        CommandAction.EV_CURRENT: Metric.EV_CURRENT_LIMIT_A, CommandAction.HP_MODE: Metric.HP_MODE,
+        CommandAction.TEMP_SETPOINT: Metric.HP_SETPOINT_C, CommandAction.SWITCH: Metric.SWITCH_ON,
+        CommandAction.PV_LIMIT: Metric.PV_LIMIT_W, CommandAction.BATTERY_AUTO: Metric.BATTERY_MODE,
+        CommandAction.BATTERY_STANDBY: Metric.BATTERY_MODE,
+    }
+
+    async def read_setting(self, action: CommandAction) -> tuple[Any, Any] | None:
+        """The setting of ``action`` *as the device reports it*, plus the device's own timestamp (or None).
+        None = this driver has no readback for the function. Default: the matching metric of a fresh read."""
+        metric = self.READBACK.get(action)
+        if metric is None:
+            return None
+        values = await self.read()
+        if metric not in values:
+            return None
+        v = values[metric]
+        if action == CommandAction.SWITCH and isinstance(v, bool):
+            v = "on" if v else "off"
+        return v, None
 
     @abstractmethod
     async def connect(self) -> None: ...

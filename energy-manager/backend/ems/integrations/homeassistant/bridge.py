@@ -220,6 +220,38 @@ class HomeAssistantDriver(DeviceDriver):
         await self.client.call(dom, service, data)
         self.diag["last_call"] = {"service": f"{dom}.{service}", "data": data, "ts": time.time()}
 
+    async def read_setting(self, action: CommandAction) -> tuple[Any, Any] | None:
+        """State of the mapped control entity, with Home Assistant's ``last_updated`` as timestamp."""
+        ctl = self._controls().get(action) or next(
+            (c for c in (self.config.connection.get("controls") or []) if c.get("action") == action.value), None)
+        if ctl is None:
+            return None
+        st = await self.client.state(ctl["entity_id"])
+        raw, attrs = st.get("state"), st.get("attributes") or {}
+        if raw in (None, "unknown", "unavailable"):
+            return None
+        dom = ctl["entity_id"].split(".")[0]
+        if action == CommandAction.SWITCH:
+            value: Any = "on" if raw == "on" else "off" if raw == "off" else raw
+        elif action == CommandAction.TEMP_SETPOINT and dom in ("climate", "water_heater"):
+            value = attrs.get("temperature")
+        elif action == CommandAction.HP_MODE:
+            inverse = {v: k for k, v in (ctl.get("options") or {}).items()}
+            value = inverse.get(raw, raw)
+        else:
+            try:
+                value = float(raw)
+            except ValueError:
+                value = raw
+        ts = None
+        if st.get("last_updated"):
+            from datetime import datetime
+            try:
+                ts = datetime.fromisoformat(str(st["last_updated"]).replace("Z", "+00:00"))
+            except ValueError:
+                ts = None
+        return value, ts
+
     async def release_control(self) -> None:
         return None   # Home Assistant automations/the device keep their own behaviour
 

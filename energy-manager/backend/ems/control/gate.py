@@ -87,6 +87,8 @@ class CommandGate:
         self.levels = levels
         self.refresh = timedelta(seconds=refresh_s)
         self._last: dict[tuple[str, str], tuple[Command, datetime]] = {}
+        # (device, action) -> may this function run at full control (proof per function); None: no restriction.
+        self.function_proven: Callable[[str, CommandAction], bool] | None = None
         # Last check of the grid connection (per phase) for every command that is really executed.
         self.guard: ConnectionGuard | None = None
         self._guard_lock = asyncio.Lock()
@@ -115,6 +117,12 @@ class CommandGate:
 
     async def submit(self, decision: Decision, now: datetime, requester: str | None = None) -> GateResult:
         level, fraction = self.levels(decision.command.device_id) if self.levels else ("full", 1.0)
+        if (level == "full" and self.function_proven is not None and not is_release(decision.command)
+                and not self.function_proven(decision.command.device_id, decision.command.action)):
+            level = "limited"
+            decision = Decision(decision.command, decision.summary, decision.reasons + [
+                "Volledige regeling voor deze functie is nog niet door het apparaat bevestigd: beperkte regeling"],
+                decision.source, decision.data, decision.expected_benefit_eur)
         if level in ("connection_test", "read_only"):
             return GateResult(decision, Outcome.NOT_COMMISSIONED, None,
                               f"inbedrijfstelling: {level} — er wordt niets naar dit apparaat geschreven")

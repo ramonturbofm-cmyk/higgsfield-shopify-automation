@@ -231,6 +231,9 @@ class EMSRuntime:
         self.journal = DBJournal(self.db)
         self.engine = EMSEngine(cfg, self.devices, self.controller, self.clock, journal=self.journal, bus=self.bus)
         self.engine.gate.owner_guard = self.nodes.owner_guard
+        from ems.server.commissioning import function_proven
+        self.__dict__.pop("_proof_cache", None)
+        self.engine.gate.function_proven = lambda dev, action: function_proven(self, dev, action)
         # Outstanding load reservations survive a restart (plus the charger's own limit, read back live).
         self.engine.guard.restore(self.db.kv_get("connection_guard.reservations") or [])
         self.engine.guard.persist = lambda items: self.db.kv_set("connection_guard.reservations", items)

@@ -95,7 +95,7 @@ class ShellySwitchDriver(_ShellyBase):
         st = await self._client().switch_status(self.channel)
         self._on = bool(st.get("output"))
         self.has_power = "apower" in st
-        out: dict[Metric, Any] = {}
+        out: dict[Metric, Any] = {Metric.SWITCH_ON: self._on}
         if self.has_power:
             out[Metric.LOAD_POWER_W] = float(st["apower"])
         self.diag.update({"output": self._on, "temperature_c": (st.get("temperature") or {}).get("tC"),
