@@ -290,8 +290,18 @@ async def test_full_day_pv_battery_ev_and_hot_water():
     # hot water comfort held and heating happened in the cheap or sunny hours
     tank = runner.site.components["boiler"]
     assert tank.min_tank_c >= 45.0 - 0.5
+    # The plan puts the hot-water heating it chooses in cheap quarters or on solar surplus (grid <= 0); the rest keeps
+    # the comfort level right after the morning tapping ...
+    day = [r for r in plans[0].slots if datetime.fromisoformat(r["start"]) < start + timedelta(days=1)]
+    heat = [r for r in day if r["dhw_w"]["boiler"] > 0]
+    cheap_or_sun = [r for r in heat if r["import_price"] <= 0.12 or r["grid_w"] <= 0]
+    assert len(cheap_or_sun) > len(heat) / 2, [(r["start"], r["import_price"], r["grid_w"]) for r in heat]
+    peak = [(r["start"], r["grid_w"], r["battery_w"], r["pv_w"]) for r in heat if r["import_price"] >= 0.40]
+    assert all(g <= 1 for _, g, _, _ in peak), peak       # in the evening peak only on PV/battery, never from the grid
+    # ... and the boiler really uses more in the sunny/cheap middle of the day than in the evening peak. (Its own
+    # thermostat may still reheat after tapping when it falls below its setpoint — that is allowed.)
     hot = [datetime.fromisoformat(r["timestamp"]).astimezone(AMS).hour for r in result.rows if r["hot_water_w"] > 0]
-    assert hot and sum(1 for h in hot if 11 <= h < 15) >= len(hot) // 2
+    assert sum(1 for h in hot if 9 <= h < 16) > sum(1 for h in hot if 17 <= h < 21), hot
     # afterwards: which devices were controlled, why, and on what data
     by_dev = {}
     for e in result.journal.recent:
