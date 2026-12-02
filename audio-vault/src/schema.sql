@@ -149,6 +149,10 @@ ALTER TABLE audio_files ADD COLUMN IF NOT EXISTS segue BOOLEAN NOT NULL DEFAULT 
 -- silence analysis never overwrites them.
 ALTER TABLE audio_files ADD COLUMN IF NOT EXISTS cues_manual BOOLEAN NOT NULL DEFAULT FALSE;
 
+-- Where the vocals start (seconds): the studio counts down the talk-over time until then.
+-- Set by hand by admins (mix editor or the "ZANG" button on a player).
+ALTER TABLE audio_files ADD COLUMN IF NOT EXISTS intro_end NUMERIC(10, 3);
+
 -- Packages (Basis / Standaard / Pro). A member with a plan also sees every collection
 -- whose min_plan is at or below that plan, on top of the collections ticked by hand.
 -- access_until ends a trial week or a paid period: after it the account stops working.

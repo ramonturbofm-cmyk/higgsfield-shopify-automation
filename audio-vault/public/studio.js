@@ -108,6 +108,13 @@ function mixPoint(f) {
   const end = cueOut(f);
   return end === null ? null : Math.max(cueIn(f), end - S.settings.crossfade);
 }
+// Talk-over time left until the vocals start (seconds), or null when not set / already passed.
+function introLeft(f, t) {
+  if (!f || f.intro_end === null || f.intro_end === undefined || f.segue) return null;
+  const left = f.intro_end - t;
+  return left > 0.05 ? left : null;
+}
+const fmtUp = (sec) => fmt(Math.ceil(sec - 0.001));
 const playLength = (f) => {
   const mix = mixPoint(f);
   return mix === null ? null : mix - cueIn(f);
@@ -840,7 +847,11 @@ function renderDecks() {
       h('div', { class: 'deck-artist' }, d.file ? d.file.artist || ' ' : ' ',
         d.file && S.settings.normalize && (d.chained || d.file.loudness_lufs != null) ? h('span', { class: 'deck-gain', title: d.chained ? 'Naadloos: zelfde volume als het vorige nummer' : 'Gelijk volume' }, `${d.chained ? '⇥ ' : ''}${fmtDb(20 * Math.log10(d.audio._norm || 1))}`) : null),
       h('div', { class: 'deck-bar', title: 'Klik of sleep om door te spoelen' }, h('div', { id: `deck-fill-${d.index}` })),
-      h('div', { class: 'deck-time' }, h('span', { id: `deck-pos-${d.index}` }, ''), h('span', { id: `deck-rem-${d.index}` }, '')));
+      h('div', { class: 'deck-time' }, h('span', { id: `deck-pos-${d.index}` }, ''),
+        h('span', { id: `deck-intro-${d.index}`, class: 'deck-intro' }, ''),
+        d.file && isAdminUser() && (d.state === 'playing' || d.state === 'paused')
+          ? h('button', { class: 'deck-zang', title: 'Klik op het moment dat de zang begint: dan telt de studio voortaan af tot hier', onclick: () => markVocals(d) }, '🎤 ZANG') : null,
+        h('span', { id: `deck-rem-${d.index}` }, '')));
   }
 }
 
@@ -859,6 +870,10 @@ function renderTimes() {
     fill.style.width = `${Math.min(100, ((t - start) / (end - start)) * 100) || 0}%`;
     $(`deck-pos-${d.index}`).textContent = fmt(t - start);
     $(`deck-rem-${d.index}`).textContent = fmt(end - t, { sign: '-' });
+    const il = introLeft(d.file, t), ie = $(`deck-intro-${d.index}`);
+    ie.textContent = il === null ? '' : `🎤 ${fmtUp(il)}`;
+    ie.title = il === null ? '' : d.state === 'cued' ? 'Intro: zoveel tijd om te praten tot de zang' : 'Nog zoveel tijd om te praten tot de zang begint';
+    ie.classList.toggle('soon', il !== null && il <= 5 && d.state === 'playing');
   }
 
   const live = S.live;
@@ -879,7 +894,15 @@ function renderTimes() {
     $('now-elapsed').textContent = `${fmt(t - start)} / ${fmt(end - start)}`;
     countdown.textContent = fmt(remaining, { sign: '-' });
     countdown.className = `countdown${remaining < 5 ? ' end' : remaining < 15 ? ' warn' : ''}`;
+    const il = introLeft(f, t), intro = $('now-intro');
+    intro.classList.toggle('hidden', il === null);
+    if (il !== null) { $('now-intro-time').textContent = fmtUp(il); intro.classList.toggle('soon', il <= 5); }
+    const im = $('now-intro-mark'), ie = f.intro_end;
+    im.style.display = ie !== null && ie !== undefined && !f.segue && ie > start && ie < end ? 'block' : 'none';
+    if (ie !== null && ie !== undefined) im.style.left = `${((ie - start) / (end - start)) * 100}%`;
   } else {
+    $('now-intro').classList.add('hidden');
+    $('now-intro-mark').style.display = 'none';
     $('now-title').textContent = '—';
     $('now-artist').textContent = 'Niets op de lucht';
     $('now-fill').style.width = '0';
@@ -1900,6 +1923,19 @@ function renderDetails() {
     ...(!details.data ? [h('div', { class: 'muted' }, 'Bestandsgegevens lezen…')] : []));
 }
 
+// "🎤 ZANG" on a playing player (admins): the vocals start now. Saved for everyone at once.
+async function markVocals(d) {
+  const f = d.file;
+  if (!f || !isAdminUser()) return;
+  const t = Math.round(d.audio.currentTime * 100) / 100;
+  try {
+    Object.assign(f, (await api('PUT', `/api/files/${f.id}/intro`, { intro_end: t })).file);
+    logEvent('INFO', `Begin zang gezet: ${label(f)} op ${fmtPrecise(t)}`);
+    status(`🎤 Begin zang opgeslagen: ${fmtPrecise(t)} — voortaan telt de studio af tot hier`);
+    render();
+  } catch (e) { status(`Begin zang opslaan lukt niet: ${e.message}`); }
+}
+
 // ---------- mix editor (admins): begin, mix point and end by hand ----------
 // What is set here is stored for everyone and the automatic silence analysis never
 // overwrites it. "Automatisch" forgets it and measures the track again.
@@ -1908,6 +1944,7 @@ const MIX_POINTS = [
   { key: 'cue_in', name: 'Begin', color: '#30d158', lead: 0, hint: 'hier begint het nummer' },
   { key: 'mix_out', name: 'Mix', color: '#ff9f0a', lead: 6, hint: 'hier start het volgende nummer' },
   { key: 'cue_out', name: 'Einde', color: '#ff453a', lead: 6, hint: 'hier stopt het nummer' },
+  { key: 'intro_end', name: 'Zang', color: '#2f7bff', lead: 5, hint: 'hier begint de zang: tot hier telt de studio af om te praten', optional: true },
 ];
 const MIX_ZOOM = 10; // seconds shown in the zoomed view
 const MIX_RATE = 100; // waveform blocks per second
@@ -1937,7 +1974,8 @@ function mixPointsFrom(f) {
   const end = Math.min(f.cue_out ?? dur, dur);
   const begin = Math.min(f.cue_in ?? 0, end);
   const mixAt = Math.min(end, Math.max(begin, f.mix_out ?? end - S.settings.crossfade));
-  return { cue_in: begin, mix_out: mixAt, cue_out: end };
+  const intro = f.intro_end ?? null;
+  return { cue_in: begin, mix_out: mixAt, cue_out: end, intro_end: intro === null ? null : Math.min(end, Math.max(begin, intro)) };
 }
 
 async function openMixEditor(fileId) {
@@ -1979,8 +2017,10 @@ function mixSetPoint(key, value) {
   const v = Math.round(Math.min(mix.duration, Math.max(0, value)) * 100) / 100;
   if (key === 'cue_in') p.cue_in = Math.min(v, p.cue_out - 0.5);
   else if (key === 'cue_out') p.cue_out = Math.max(v, p.cue_in + 0.5);
+  else if (key === 'intro_end') p.intro_end = v;
   else p.mix_out = v;
   p.mix_out = Math.min(p.cue_out, Math.max(p.cue_in, p.mix_out));
+  if (p.intro_end !== null) p.intro_end = Math.min(p.cue_out, Math.max(p.cue_in, p.intro_end));
   mixRender();
 }
 
@@ -1993,7 +2033,7 @@ function mixCanvas(id) {
 }
 function mixZoomFrom() {
   if (mix.drag && mix.drag.canvas === 'mix-zoom') return mix.zoomFrom;
-  const at = mix.pts ? mix.pts[mix.sel] : 0;
+  const at = mix.pts ? mix.pts[mix.sel] ?? mix.pts.cue_in : 0;
   mix.zoomFrom = Math.min(Math.max(0, mix.duration - MIX_ZOOM), Math.max(0, at - MIX_ZOOM / 2));
   return mix.zoomFrom;
 }
@@ -2021,13 +2061,14 @@ function drawMixWave(id, from, to) {
   g.fillRect(x(p.mix_out), 0, Math.max(0, x(p.cue_out) - x(p.mix_out)), H);
   g.font = `600 ${11 * dpr}px system-ui, sans-serif`;
   for (const pt of MIX_POINTS) {
+    if (p[pt.key] === null) continue;
     const px = Math.round(x(p[pt.key]));
     if (px < -2 || px > W + 2) continue;
     g.fillStyle = pt.color;
     g.fillRect(px - (pt.key === mix.sel ? dpr : dpr / 2), 0, pt.key === mix.sel ? 2 * dpr : dpr, H);
     const tw = g.measureText(pt.name).width;
     const lx = Math.min(W - tw - 6 * dpr, Math.max(2 * dpr, px + 4 * dpr));
-    g.fillText(pt.name, lx, (pt.key === 'mix_out' ? 28 : 14) * dpr);
+    g.fillText(pt.name, lx, (pt.key === 'mix_out' ? 28 : pt.key === 'intro_end' ? 42 : 14) * dpr);
   }
   if (mix.audio && !mix.audio.paused) {
     const px = x(mix.audio.currentTime);
@@ -2047,18 +2088,20 @@ function mixRender() {
   const box = $('mix-points');
   if (box.children.length !== MIX_POINTS.length) {
     box.replaceChildren(...MIX_POINTS.map((pt) => {
-      const step = (d) => h('button', { type: 'button', onclick: (e) => { e.stopPropagation(); mix.sel = pt.key; mixSetPoint(pt.key, mix.pts[pt.key] + d); } }, `${d > 0 ? '+' : '−'}${Math.abs(d)}`);
+      const step = (d) => h('button', { type: 'button', onclick: (e) => { e.stopPropagation(); mix.sel = pt.key; mixSetPoint(pt.key, (mix.pts[pt.key] ?? mix.pts.cue_in) + d); } }, `${d > 0 ? '+' : '−'}${Math.abs(d)}`);
       return h('div', { class: 'mix-point', 'data-key': pt.key, style: `--pc:${pt.color}`, title: pt.hint, onclick: () => { mix.sel = pt.key; mixRender(); } },
         h('div', { class: 'mp-name' }, pt.name),
         h('div', { class: 'mp-time' }),
         h('div', { class: 'mp-btns' }, step(-1), step(-0.1), step(0.1), step(1),
-          h('button', { type: 'button', title: 'Beluisteren vanaf hier', onclick: (e) => { e.stopPropagation(); mix.sel = pt.key; mixPlayFrom(mix.pts[pt.key] - pt.lead); } }, '▶'),
-          h('button', { type: 'button', title: 'Zet op de plek die nu speelt', onclick: (e) => { e.stopPropagation(); if (mix.audio && !mix.audio.paused) { mix.sel = pt.key; mixSetPoint(pt.key, mix.audio.currentTime); } } }, '⌖ hier')));
+          h('button', { type: 'button', title: 'Beluisteren vanaf hier', onclick: (e) => { e.stopPropagation(); mix.sel = pt.key; mixPlayFrom((mix.pts[pt.key] ?? mix.pts.cue_in) - pt.lead); } }, '▶'),
+          h('button', { type: 'button', title: 'Zet op de plek die nu speelt', onclick: (e) => { e.stopPropagation(); if (mix.audio && !mix.audio.paused) { mix.sel = pt.key; mixSetPoint(pt.key, mix.audio.currentTime); } } }, '⌖ hier'),
+          pt.optional ? h('button', { type: 'button', title: 'Geen begin van de zang (geen afteller)', onclick: (e) => { e.stopPropagation(); mix.pts[pt.key] = null; mixRender(); } }, '✕') : null));
     }));
   }
   for (const el of box.children) {
     el.classList.toggle('sel', el.dataset.key === mix.sel);
-    el.querySelector('.mp-time').textContent = fmtPrecise(mix.pts[el.dataset.key]);
+    const v = mix.pts[el.dataset.key];
+    el.querySelector('.mp-time').textContent = v === null ? '—' : fmtPrecise(v);
   }
 }
 
@@ -2096,7 +2139,7 @@ function mixPointer(id) {
     if (id === 'mix-wave') {
       // Grab the nearest marker if the click is close to one (10 px).
       const r = c.getBoundingClientRect();
-      const near = MIX_POINTS.map((pt) => ({ key: pt.key, d: Math.abs(((mix.pts[pt.key] - t) / mix.duration) * r.width) }))
+      const near = MIX_POINTS.filter((pt) => mix.pts[pt.key] !== null).map((pt) => ({ key: pt.key, d: Math.abs(((mix.pts[pt.key] - t) / mix.duration) * r.width) }))
         .sort((a, b) => a.d - b.d)[0];
       if (near.d <= 10) mix.sel = near.key;
     }
@@ -2115,11 +2158,12 @@ async function saveMix() {
   if (!f || !mix.pts) return;
   const p = { ...mix.pts };
   try {
-    const { file } = await api('PUT', `/api/files/${f.id}/cues`, { ...p, manual: true });
+    const { file } = await api('PUT', `/api/files/${f.id}/cues`, { cue_in: p.cue_in, mix_out: p.mix_out, cue_out: p.cue_out, manual: true });
     Object.assign(f, file);
+    if ((f.intro_end ?? null) !== p.intro_end) Object.assign(f, (await api('PUT', `/api/files/${f.id}/intro`, { intro_end: p.intro_end })).file);
     // A player that already holds this track starts it at the new beginning.
     for (const d of decks) if (d.file && d.file.id === f.id && d.state === 'cued') d.audio.currentTime = cueIn(f);
-    logEvent('INFO', `Mix aangepast: ${label(f)} (begin ${fmtPrecise(p.cue_in)}, mix ${fmtPrecise(p.mix_out)}, einde ${fmtPrecise(p.cue_out)})`);
+    logEvent('INFO', `Mix aangepast: ${label(f)} (begin ${fmtPrecise(p.cue_in)}, mix ${fmtPrecise(p.mix_out)}, einde ${fmtPrecise(p.cue_out)}${p.intro_end === null ? '' : `, zang ${fmtPrecise(p.intro_end)}`})`);
     status(`Mix opgeslagen: ${label(f)}`);
     $('mixedit').close();
     render();

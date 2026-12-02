@@ -400,6 +400,22 @@ overschrijft het niet meer. **↺ Automatisch** vergeet de handmatige punten en 
 het nummer opnieuw. Vervang je de audio van een nummer, dan wordt ook opnieuw
 gemeten.
 
+## Praten tot de zang (intro-afteller)
+
+Staat bij een nummer het **begin van de zang** ingesteld, dan telt de studio tijdens
+de intro af hoeveel tijd je nog hebt om te praten: bovenin **🎤 PRATEN 0:12** (oranje
+en knipperend in de laatste 5 seconden), in de speler **🎤 0:12** en een blauw streepje
+op de balk. Een klaargezette speler toont de lengte van de intro al.
+
+Instellen (beheerders):
+
+- **🎤 ZANG** in de speler: klik terwijl het nummer speelt op het moment dat de zang
+  begint. Meteen opgeslagen, voor iedereen.
+- **✂ Mix bewerken** → punt **Zang** (blauw): verschuiven, beluisteren, **✕** = geen
+  afteller.
+
+Bij *naadloos aansluiten* telt de studio niet af.
+
 ## Probleem melden (feedback op nummers)
 
 Klanten en dj's kunnen in de studio een nummer dat niet goed is **doorgeven aan de

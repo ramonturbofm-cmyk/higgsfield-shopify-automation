@@ -215,6 +215,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check('mix-editor: ✂ MIX-knop bij de speler', await page.isVisible('.deck .deck-mix'));
     check('mix-editor: speelt vanaf het nieuwe begin', await waitFor(() => page.evaluate((b) => Boolean(S.live && S.live.audio.currentTime >= b - 0.05), before + 1), 8000));
     await page.click('#btn-stop'); await sleep(500);
+    // talk-over: "🎤 ZANG" on the playing player marks where the vocals start; next time the studio counts down
+    const t2 = await page.evaluate(() => [...S.files.values()].find((f) => f.title === 'Track 2').id);
+    await page.evaluate((id) => { S.playlist = []; addToPlaylist([id]); cueNext({ startWhenReady: true }); }, t2);
+    await waitFor(() => page.evaluate(() => Boolean(S.live && S.live.audio.currentTime > 1.2)), 8000);
+    await page.click('.deck .deck-zang'); await sleep(600);
+    const marked = (await pool.query('SELECT intro_end FROM audio_files WHERE id = $1', [t2])).rows[0].intro_end;
+    check('ZANG-knop: begin van de zang opgeslagen', marked !== null && Number(marked) > 1, String(marked));
+    await page.click('#btn-stop'); await sleep(500);
+    await page.evaluate((id) => { S.files.get(id).intro_end = 4; S.playlist = []; addToPlaylist([id]); cueNext({ startWhenReady: true }); }, t2);
+    check('praat-afteller zichtbaar tijdens de intro', await waitFor(() => page.isVisible('#now-intro'), 6000));
+    const introText = await page.textContent('#now-intro-time');
+    await page.screenshot({ path: path.join(OUT, 'studio-intro.png') });
+    check('praat-afteller telt af tot de zang', /^0:0[1-4]$/.test(introText.trim()), introText);
+    check('praat-afteller weg na het begin van de zang', await waitFor(() => page.isHidden('#now-intro'), 7000));
+    await page.click('#btn-stop'); await sleep(500);
     // logged out: a clear warning, and the playlist is not skipped item by item
     await page.context().clearCookies();
     await page.evaluate(() => { blobCache.clear(); S.playlist = []; const by = (t) => [...S.files.values()].find((f) => f.title === t).id; addToPlaylist([by('Track 3'), by('Track 4')]); cueNext({ startWhenReady: true }); });

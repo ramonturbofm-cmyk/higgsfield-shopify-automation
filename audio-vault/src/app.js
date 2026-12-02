@@ -39,7 +39,7 @@ function publicFile(f) {
     tags: f.tags, created_at: f.created_at,
     cue_in: num(f.cue_in), mix_out: num(f.mix_out), cue_out: num(f.cue_out),
     loudness_lufs: num(f.loudness_lufs), true_peak_db: num(f.true_peak_db),
-    genre: f.genre || '', segue: Boolean(f.segue), cues_manual: Boolean(f.cues_manual),
+    genre: f.genre || '', segue: Boolean(f.segue), cues_manual: Boolean(f.cues_manual), intro_end: num(f.intro_end),
     ...(f.nonstop_blocked === undefined ? {} : { nonstop_blocked: Boolean(f.nonstop_blocked) }),
   };
 }
@@ -707,6 +707,18 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
       `UPDATE audio_files SET cue_in = $1, mix_out = $2, cue_out = $3, cues_manual = $5
         WHERE id = $4 AND ($5 OR NOT cues_manual) RETURNING *`, [...values, file.id, Boolean(manual)]);
     res.json({ file: publicFile(rows[0] || file) });
+  }));
+
+  // Where the vocals start (null = not set): the talk-over countdown in the studio. Admins only.
+  app.put('/api/files/:id/intro', requireUser, requireAdmin, wrap(async (req, res) => {
+    const file = await lib.readableFile(pool, req.user, Number(req.params.id));
+    if (!file) throw new HttpError(404, 'Bestand niet gevonden');
+    const raw = req.body ? req.body.intro_end : undefined;
+    const value = raw === null || raw === '' ? null : Number(raw);
+    const duration = file.duration_seconds === null ? null : Number(file.duration_seconds);
+    if (value !== null && (!Number.isFinite(value) || value < 0 || (duration !== null && value > duration + 0.5))) throw new HttpError(400, 'Ongeldig begin van de zang');
+    const { rows } = await pool.query('UPDATE audio_files SET intro_end = $1 WHERE id = $2 RETURNING *', [value === null ? null : Math.round(value * 1000) / 1000, file.id]);
+    res.json({ file: publicFile(rows[0]) });
   }));
 
   // Back to automatic: the next time the track is loaded, the studio measures it again.

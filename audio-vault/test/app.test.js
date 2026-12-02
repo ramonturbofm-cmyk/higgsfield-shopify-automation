@@ -210,6 +210,13 @@ test('full flow: owner, upload, invite member, permissions, mAirList links, WebD
   const reset = await owner('DELETE', `/api/files/${file.id}/cues`);
   assert.deepEqual([reset.data.file.cue_in, reset.data.file.cues_manual], [null, false]);
   assert.equal((await sam('PUT', `/api/files/${file.id}/cues`, { cue_in: 0.05, mix_out: 0.8, cue_out: 0.95 })).data.file.cue_in, 0.05);
+  // Talk-over: where the vocals start. Admins only; null clears it.
+  assert.equal((await sam('PUT', `/api/files/${file.id}/intro`, { intro_end: 0.4 })).status, 403);
+  assert.equal((await owner('PUT', `/api/files/${file.id}/intro`, { intro_end: 99 })).status, 400);
+  assert.equal((await owner('PUT', `/api/files/${file.id}/intro`, { intro_end: -1 })).status, 400);
+  assert.equal((await owner('PUT', `/api/files/${file.id}/intro`, { intro_end: 0.4 })).data.file.intro_end, 0.4);
+  assert.equal((await sam('GET', `/api/files/${file.id}/details`)).data.file.intro_end, 0.4);
+  assert.equal((await owner('PUT', `/api/files/${file.id}/intro`, { intro_end: null })).data.file.intro_end, null);
   // Every customer has their own station: what Sam plays shows on Sam's page only.
   assert.equal((await client()('GET', '/api/now-playing')).data.now_playing, null);
   assert.equal((await sam('POST', '/api/now-playing', { file_id: file.id })).status, 200);

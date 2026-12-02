@@ -409,7 +409,8 @@ dialog.mixedit { width: min(860px, 96vw); }
 .mix-wave-wrap { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .mix-wave-wrap canvas { display: block; width: 100%; cursor: crosshair; touch-action: none; }
 .mix-zoom-head { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; margin: 12px 0 4px; }
-.mix-points { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+.mix-points { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+@media (max-width: 900px) { .mix-points { grid-template-columns: repeat(2, 1fr); } }
 .mix-point { border: 2px solid var(--line); border-radius: 10px; padding: 10px; background: var(--panel2); cursor: pointer; }
 .mix-point.sel { border-color: var(--pc); }
 .mix-point .mp-name { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--pc); font-weight: 600; }
@@ -431,3 +432,20 @@ body.is-admin .lib-row { grid-template-columns: 1fr 46px 116px; }
 .deck-head { align-items: center; gap: 8px; }
 .deck-mix { margin-left: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-size: 10px; letter-spacing: .12em; padding: 2px 8px; cursor: pointer; }
 .deck-mix:hover { border-color: #ff9f0a; color: #ff9f0a; }
+
+/* talk-over countdown until the vocals start */
+.now { position: relative; }
+.now-intro {
+  position: absolute; top: 0; right: 0; display: flex; align-items: baseline; gap: 8px; padding: 4px 10px;
+  border: 2px solid #2f7bff; border-radius: 8px; background: rgba(47,123,255,.14); color: #8fb6ff;
+}
+.now-intro span { font-size: 11px; letter-spacing: .14em; font-weight: 700; }
+.now-intro b { font: 700 28px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--text); font-variant-numeric: tabular-nums; }
+.now-intro.soon { border-color: var(--warn); background: rgba(255,159,10,.18); color: var(--warn); animation: blink .5s steps(2) infinite; }
+.now-intro.soon b { color: var(--warn); }
+.now-intro-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: #2f7bff; display: none; }
+.deck-time { align-items: center; gap: 8px; }
+.deck-intro { color: #8fb6ff; font-weight: 700; }
+.deck-intro.soon { color: var(--warn); }
+.deck-zang { margin-left: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-size: 10px; letter-spacing: .1em; padding: 1px 7px; cursor: pointer; }
+.deck-zang:hover { border-color: #2f7bff; color: #8fb6ff; }
