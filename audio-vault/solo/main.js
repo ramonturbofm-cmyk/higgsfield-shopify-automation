@@ -29,10 +29,8 @@ function writeConfig(patch) {
 }
 const defaultDataDir = () => path.join(app.getPath('userData'), 'data');
 
-// The server code ships next to the app (resources/server when installed, the repo in development).
-// Installed: resources\server. During development: solo/server (after prepare-server) or the repo itself.
+// Installed: resources\app\server. During development: solo/server (after prepare-server) or the repo itself.
 const serverDir = () => {
-  if (app.isPackaged) return path.join(process.resourcesPath, 'server');
   const bundled = path.join(__dirname, 'server');
   return fs.existsSync(path.join(bundled, 'src', 'server.js')) ? bundled : path.join(__dirname, '..');
 };
