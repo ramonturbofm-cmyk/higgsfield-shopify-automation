@@ -75,10 +75,11 @@ function createServerManager({ sourceDir, version, onLog, dir, project = 'audioo
   }
 
   let nasUnavailable = false; // set when the music share could not be reached at start
+  let backupUnavailable = false; // set when the backup share could not be reached at start
   function composeFiles(env = readEnv()) {
     const files = ['-f', 'docker-compose.yml'];
     if (env.NAS_PASSWORD && !nasUnavailable) files.push('-f', 'docker-compose.nas.yml');
-    if (env.NAS_BACKUP_PASSWORD) files.push('-f', 'docker-compose.nas-backup.yml');
+    if (env.NAS_BACKUP_PASSWORD && !backupUnavailable) files.push('-f', 'docker-compose.nas-backup.yml');
     if (env.NAS_ARCHIVE_PASSWORD) files.push('-f', 'docker-compose.nas-archive.yml');
     if (env.DOMAIN) files.push('-f', 'docker-compose.https.yml');
     if (env.DUCKDNS_TOKEN && env.DUCKDNS_DOMAIN) files.push('-f', 'docker-compose.duckdns.yml');
@@ -367,13 +368,51 @@ function createServerManager({ sourceDir, version, onLog, dir, project = 'audioo
       return;
     }
     const err = `${r.stderr}${r.stdout}`;
-    const why = /no such file or directory/i.test(err) ? `de map "${share}" bestaat niet op de Synology (let op hoofdletters en spaties; kijk in File Station)`
-      : /permission denied|access denied|EACCES/i.test(err) ? `inloggen lukt niet of "${env.NAS_USER}" mag deze map niet lezen (controleer gebruiker, wachtwoord en Machtigingen in DSM)`
-        : /host is down|no route|timed out|unreachable|could not resolve|resolve host/i.test(err) ? `de Synology op ${env.NAS_HOST} is niet bereikbaar (klopt het IP-adres en staat de NAS aan?)`
+    onLog(`✗ Muziek op de Synology niet bereikbaar: ${shareProblem(err, env.NAS_HOST, share, env.NAS_USER, 'lezen')}.\n  De server start nu zonder de Synology; pas de instelling aan en klik opnieuw op "Herstarten / bijwerken".\n  (${firstErrorLine(err)})\n`);
+    nasUnavailable = true;
+  }
+
+  function shareProblem(err, host, share, user, right) {
+    return /no such file or directory/i.test(err) ? `de map "${share}" bestaat niet op de Synology (let op hoofdletters en spaties; kijk in File Station)`
+      : /permission denied|access denied|EACCES|read-only file system/i.test(err) ? `inloggen lukt niet of "${user}" mag in deze map niet ${right} (controleer gebruiker, wachtwoord en Machtigingen in DSM)`
+        : /host is down|no route|timed out|unreachable|could not resolve|resolve host/i.test(err) ? `de Synology op ${host} is niet bereikbaar (klopt het IP-adres en staat de NAS aan?)`
           : /no such device/i.test(err) ? 'Docker kan op deze computer geen netwerkmappen koppelen'
             : 'onbekende fout';
-    onLog(`✗ Muziek op de Synology niet bereikbaar: ${why}.\n  De server start nu zonder de Synology; pas de instelling aan en klik opnieuw op "Herstarten / bijwerken".\n  (${(err.split('\n').find((l) => /error|mount/i.test(l)) || err.trim().split('\n')[0] || '').trim().slice(0, 300)})\n`);
-    nasUnavailable = true;
+  }
+  const firstErrorLine = (err) => (err.split('\n').find((l) => /error|mount/i.test(l)) || err.trim().split('\n')[0] || '').trim().slice(0, 300);
+
+  // Backups to the Synology: the same check, with a write test. A share that cannot be
+  // reached must never keep the whole server from starting: then the backup goes to this
+  // PC for now. When the backup settings changed, the old Docker volume is removed (it
+  // keeps its old address and password otherwise).
+  async function prepareBackupNas() {
+    backupUnavailable = false;
+    const env = readEnv();
+    if (!env.NAS_BACKUP_PASSWORD) return;
+    const share = String(env.NAS_BACKUP_SHARE || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const sig = crypto.createHash('sha256').update([env.NAS_HOST, share, env.NAS_BACKUP_USER, env.NAS_BACKUP_PASSWORD].join('\n')).digest('hex');
+    const sigFile = path.join(serverDir, '.nas-backup-config');
+    let old = '';
+    try { old = fs.readFileSync(sigFile, 'utf8').trim(); } catch { /* first time */ }
+    if (old !== sig) {
+      await capture(['compose', '-p', PROJECT, ...composeFiles(), 'rm', '-s', '-f', 'backup'], { timeout: 120000 });
+      await capture(['volume', 'rm', '-f', `${PROJECT}_nasbackup`]);
+    }
+    onLog(`\n▶ Back-upmap op de Synology controleren (//${env.NAS_HOST}/${share})\n`);
+    const test = `${PROJECT}_nasbackupcheck`;
+    await capture(['volume', 'rm', '-f', test]);
+    await capture(['volume', 'create', '--driver', 'local', '--opt', 'type=cifs', '--opt', `device=//${env.NAS_HOST}/${share}`,
+      '--opt', `o=username=${env.NAS_BACKUP_USER},password=${env.NAS_BACKUP_PASSWORD},vers=3.0,rw,iocharset=utf8`, test]);
+    const r = await capture(['run', '--rm', '-v', `${test}:/backup`, 'postgres:16', 'sh', '-c', 'touch /backup/.aot-schrijftest && rm -f /backup/.aot-schrijftest'], { timeout: 120000 });
+    await capture(['volume', 'rm', '-f', test]);
+    if (r.code === 0) {
+      fs.writeFileSync(sigFile, sig);
+      onLog('✓ Back-upmap op de Synology bereikbaar en beschrijfbaar.\n');
+      return;
+    }
+    const err = `${r.stderr}${r.stdout}`;
+    onLog(`✗ Back-upmap op de Synology niet bereikbaar: ${shareProblem(err, env.NAS_HOST, share, env.NAS_BACKUP_USER, 'schrijven')}.\n  De server start gewoon; de back-up komt tot die tijd op deze pc (data\\backup). Pas de instelling aan en klik opnieuw op "Herstarten / bijwerken".\n  (${firstErrorLine(err)})\n`);
+    backupUnavailable = true;
   }
 
   const actions = {
@@ -381,6 +420,7 @@ function createServerManager({ sourceDir, version, onLog, dir, project = 'audioo
       if (!installed()) throw new Error('Vul eerst de instellingen in en sla ze op');
       if (filesOutdated()) installFiles(); // app update → new server version
       await prepareNas();
+      await prepareBackupNas();
       onLog('De eerste keer bouwen kan een paar minuten duren…\n');
       return compose(['up', '-d', '--build', '--remove-orphans'], 'Server starten');
     }),
