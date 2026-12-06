@@ -161,7 +161,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // missing audio file: the player skips it and goes on with the next track
     const fdk = new FormData();
     fdk.append('collection_id', String(muziek.id)); fdk.append('title', 'Kapot nummer');
-    fdk.append('file', new Blob([fs.readFileSync(path.join(AUDIO, 'track2.wav'))]), 'kapot.wav');
+    // (two extra bytes: exactly the same file would be refused as a duplicate)
+    fdk.append('file', new Blob([Buffer.concat([fs.readFileSync(path.join(AUDIO, 'track2.wav')), Buffer.alloc(2)])]), 'kapot.wav');
     const kapot = (await api('POST', '/api/files', fdk)).file;
     const key = (await pool.query('SELECT storage_key FROM audio_files WHERE id = $1', [kapot.id])).rows[0].storage_key;
     fs.rmSync(path.join(storageDir, 'files', key));

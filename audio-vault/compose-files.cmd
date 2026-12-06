@@ -11,3 +11,4 @@ findstr /b /c:"DOMAIN=" .env | findstr /r /c:"=.." >nul
 if not errorlevel 1 set FILES=%FILES% -f docker-compose.https.yml
 findstr /b /c:"DUCKDNS_TOKEN=" .env | findstr /r /c:"=.." >nul
 if not errorlevel 1 set FILES=%FILES% -f docker-compose.duckdns.yml
+if exist docker-compose.importmap.yml set FILES=%FILES% -f docker-compose.importmap.yml

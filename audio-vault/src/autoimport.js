@@ -7,7 +7,7 @@ const { importFolder } = require('./import');
 
 const MIN_AGE_MS = 2 * 60 * 1000;
 
-function startAutoImport({ pool, filesDir, statusFile, dir, minutes, perFolder = true, collection = 'Muziek', jobs = 2 }) {
+function startAutoImport({ pool, filesDir, statusFile, dir, minutes, perFolder = true, collection = 'Muziek', jobs = 2, afterRound = null }) {
   const status = { enabled: Boolean(minutes && dir), intervalMinutes: minutes || 0, addedTotal: 0 };
   const save = () => { try { fs.writeFileSync(statusFile, JSON.stringify(status, null, 2)); } catch { /* not important */ } };
   if (!status.enabled) { save(); return { stop() {} }; }
@@ -31,6 +31,7 @@ function startAutoImport({ pool, filesDir, statusFile, dir, minutes, perFolder =
       });
       status.addedTotal += r.added;
       if (r.added) status.lastAddedAt = status.lastRun;
+      if (afterRound) await Promise.resolve(afterRound(r)).catch((err) => console.log(`[dubbel] ${err.message}`));
     } catch (err) {
       Object.assign(status, { lastRun: new Date().toISOString(), lastError: err.message });
     } finally {

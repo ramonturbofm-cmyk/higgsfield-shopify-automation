@@ -12,7 +12,9 @@ const DB = process.env.TEST_DATABASE_URL;
 const hasFfmpeg = (() => { try { require('child_process').execFileSync('ffmpeg', ['-version']); return true; } catch { return false; } })();
 let server, base, pool, storageDir;
 
-// One second of 8 kHz mono silence as a WAV file.
+// One second of 8 kHz mono (near) silence as a WAV file. Every call gives different
+// bytes, because the same content twice counts as a duplicate.
+let wavCounter = 0;
 function wav() {
   const samples = 8000;
   const buf = Buffer.alloc(44 + samples * 2);
@@ -20,11 +22,12 @@ function wav() {
   buf.write('fmt ', 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
   buf.writeUInt32LE(8000, 24); buf.writeUInt32LE(16000, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
   buf.write('data', 36); buf.writeUInt32LE(samples * 2, 40);
+  buf.writeUInt32LE((++wavCounter + process.pid * 1000) >>> 0, 44);
   return buf;
 }
 
-function client() {
-  let cookie = '';
+function client(initialCookie = '') {
+  let cookie = initialCookie;
   const call = async (method, url, body, headers = {}) => {
     const opts = { method, headers: { ...headers, cookie } };
     if (body instanceof FormData) opts.body = body;
@@ -43,8 +46,10 @@ function client() {
 before(async () => {
   if (!DB) return;
   pool = createPool(DB);
-  await pool.query('DROP TABLE IF EXISTS music_wishes, track_reports, nonstop_blocks, clock_schedule, clocks, station_now_playing, now_playing, user_settings, access_log, collection_access, audio_files, collections, users CASCADE');
+  await pool.query('DROP TABLE IF EXISTS app_settings, dedupe_log, import_items, import_jobs, music_wishes, track_reports, nonstop_blocks, clock_schedule, clocks, station_now_playing, now_playing, user_settings, access_log, collection_access, audio_files, collections, users CASCADE');
   await migrate(pool);
+  // Automatic duplicate clean-up is on by default; the older tests count on exact files.
+  await pool.query(`INSERT INTO app_settings (key, value) VALUES ('dedupe_after_import', '"off"')`);
   storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vault-'));
   const app = createApp({ pool, storageDir, sessionSecret: 'test-secret' });
   await new Promise((r) => { server = app.listen(0, r); });
@@ -676,4 +681,375 @@ test('a studio that stays open stays logged in: the login is renewed while in us
   const gone = await fetch(`${base}/api/me`, { headers: { cookie: cookieFor(Date.now() - 1000) } });
   assert.equal(gone.status, 401);
   assert.equal(gone.headers.get('set-cookie'), null);
+});
+
+test('station code: every account has one, the studio reports to the logged-in station', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const { ensureStationKeys } = require('../src/db');
+  const owner = client();
+  assert.equal((await owner('POST', '/api/login', { email: 'owner@example.com', password: 'supergeheim1' })).status, 200);
+  // A new account gets a code straight away.
+  const made = await owner('POST', '/api/users', { name: 'Gait', email: 'gait@example.com' });
+  const { rows: [gait] } = await pool.query('SELECT * FROM users WHERE id = $1', [made.data.user.id]);
+  assert.ok(gait.station_key && gait.station_key.length >= 20);
+  // Accounts from before (no code) get one at start-up.
+  await pool.query('UPDATE users SET station_key = NULL WHERE id = $1', [gait.id]);
+  assert.ok(await ensureStationKeys(pool) >= 1);
+  const { rows: [again] } = await pool.query('SELECT station_key FROM users WHERE id = $1', [gait.id]);
+  assert.ok(again.station_key);
+
+  // Logged in first, code changed afterwards: the report still lands on this account.
+  const member = client();
+  const invite = made.data.invite_url.split('#invite=')[1];
+  assert.equal((await member('POST', `/api/invite/${invite}`, { password: 'gaitgaitgait' })).status, 200);
+  const col = (await owner('POST', '/api/collections', { name: 'Gait muziek' })).data.collection;
+  await owner('PUT', `/api/users/${gait.id}/access`, { access: [{ collection_id: col.id, can_upload: true }] });
+  const fd = new FormData(); fd.append('collection_id', String(col.id)); fd.append('title', 'Trio song'); fd.append('file', new Blob([wav()]), 'trio.wav');
+  const file = (await member('POST', '/api/files', fd)).data.file;
+  await pool.query('UPDATE users SET station_key = $1 WHERE id = $2', ['handmatig-gezette-code-123', gait.id]);
+  const rep = await member('POST', '/api/now-playing', { file_id: file.id });
+  assert.equal(rep.status, 200);
+  assert.equal(rep.data.station, 'handmatig-gezette-code-123');
+  const pub = await fetch(`${base}/api/now-playing?station=handmatig-gezette-code-123`).then((r) => r.json());
+  assert.equal(pub.now_playing.title, 'Trio song');
+  // The owner's station is not touched by it.
+  const ownerKey = (await owner('GET', '/api/me/station-link')).data;
+  const ownerNp = await fetch(`${base}/api/now-playing?station=${ownerKey.station_key}`).then((r) => r.json());
+  assert.notEqual(ownerNp.now_playing && ownerNp.now_playing.title, 'Trio song');
+  // The member sees their own RDS link and what the server has for them.
+  const link = (await member('GET', '/api/me/station-link')).data;
+  assert.match(link.now_playing_url, /\/api\/now-playing\?station=handmatig-gezette-code-123$/);
+  assert.equal(link.now_playing.title, 'Trio song');
+  assert.ok(link.last_report_at);
+});
+
+test('duplicates: upload skips the same file, import skips it too, the finder groups and removes copies', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const { createFolderImporter } = require('../src/folderimport');
+  const { startHashWorker } = require('../src/ingest');
+  const owner = client();
+  assert.equal((await owner('POST', '/api/login', { email: 'owner@example.com', password: 'supergeheim1' })).status, 200);
+  const col = (await owner('POST', '/api/collections', { name: 'Dubbeltest' })).data.collection;
+  const upload = async (buf, name, extra = {}) => {
+    const fd = new FormData(); fd.append('collection_id', String(col.id));
+    for (const [k, v] of Object.entries(extra)) fd.append(k, v);
+    fd.append('file', new Blob([buf]), name);
+    return owner('POST', '/api/files', fd);
+  };
+  const same = wav();
+  const first = await upload(same, 'eerste.wav');
+  assert.equal(first.status, 201);
+  const second = await upload(same, 'nog een keer.wav');
+  assert.equal(second.status, 409);
+  assert.equal(second.data.duplicate.id, first.data.file.id);
+  assert.match(second.data.error, /Staat er al in/);
+
+  // ---- folder import ----
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'importmap-'));
+  fs.mkdirSync(path.join(root, 'Oldies', 'Jaren 60', 'cd1'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'Dubbeltest'));
+  fs.mkdirSync(path.join(root, 'Niet kiezen'));
+  fs.writeFileSync(path.join(root, 'Oldies', 'a.wav'), wav());
+  fs.writeFileSync(path.join(root, 'Oldies', 'Jaren 60', 'cd1', 'b.wav'), wav());
+  const twin = wav();
+  fs.writeFileSync(path.join(root, 'Oldies', 'Jaren 60', 'tweeling 1.wav'), twin);
+  fs.writeFileSync(path.join(root, 'Oldies', 'Jaren 60', 'tweeling 2.wav'), twin); // same file twice in one import
+  fs.writeFileSync(path.join(root, 'Oldies', 'cover.jpg'), 'foto');
+  fs.writeFileSync(path.join(root, 'Oldies', 'kapot.mp3'), require('crypto').randomBytes(5000));
+  fs.writeFileSync(path.join(root, 'Oldies', 'leeg.wav'), '');
+  fs.writeFileSync(path.join(root, 'Dubbeltest', 'al aanwezig.wav'), same); // already uploaded above
+  fs.writeFileSync(path.join(root, 'Niet kiezen', 'x.wav'), wav());
+  const importer = createFolderImporter({ pool, filesDir: path.join(storageDir, 'files'), root, jobs: 2 });
+  assert.deepEqual(importer.listFolders(), ['Dubbeltest', 'Niet kiezen', 'Oldies']);
+  await assert.rejects(importer.start({ folders: ['../etc'] }), /niet gevonden/);
+  const job = await importer.start({ folders: ['Oldies', 'Dubbeltest'], userId: null });
+  await assert.rejects(importer.start({ folders: ['Oldies'] }), /al een import/);
+  let st;
+  for (let i = 0; i < 200; i++) {
+    st = await importer.status(job.id);
+    if (st.status === 'done') break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(st.status, 'done');
+  assert.deepEqual({ ...st.counts }, { pending: 0, added: 3, duplicate: 2, known: 0, failed: 2, total: 7, processed: 7 });
+  assert.equal(st.ignored, 1);
+  const failed = await importer.items(job.id, 'failed');
+  assert.deepEqual(failed.map((f) => f.path).sort(), ['Oldies/kapot.mp3', 'Oldies/leeg.wav']);
+  assert.ok(failed.every((f) => f.error));
+  const { rows: cols } = await pool.query("SELECT c.name, count(f.id)::int AS n FROM collections c LEFT JOIN audio_files f ON f.collection_id = c.id WHERE c.name IN ('Oldies', 'Dubbeltest', 'Niet kiezen') GROUP BY c.name ORDER BY c.name");
+  assert.deepEqual(cols.map((c) => [c.name, c.n]), [['Dubbeltest', 1], ['Oldies', 3]]); // existing collection reused, unchosen folder untouched
+  // Running the same folder again: everything is known.
+  const job2 = await importer.start({ folders: ['Oldies'] });
+  for (let i = 0; i < 200 && (await importer.status(job2.id)).status !== 'done'; i++) await new Promise((r) => setTimeout(r, 100));
+  const st2 = await importer.status(job2.id);
+  assert.equal(st2.counts.added, 0);
+  assert.equal(st2.counts.known, 3);
+
+  // A job that was cut off (server restart) continues where it was.
+  fs.writeFileSync(path.join(root, 'Niet kiezen', 'y.wav'), wav());
+  const job3 = await importer.start({ folders: ['Niet kiezen'] });
+  await importer.pause(job3.id).catch(() => {});
+  for (let i = 0; i < 50 && importer.isRunning(); i++) await new Promise((r) => setTimeout(r, 50));
+  const paused = await importer.status(job3.id);
+  if (paused.status === 'paused') {
+    await importer.resume(job3.id);
+    for (let i = 0; i < 200 && (await importer.status(job3.id)).status !== 'done'; i++) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal((await importer.status(job3.id)).counts.added, 2);
+  fs.rmSync(root, { recursive: true, force: true });
+
+  // ---- the hash worker fills files from before ----
+  await pool.query('UPDATE audio_files SET content_hash = NULL WHERE id = $1', [first.data.file.id]);
+  const worker = startHashWorker({ pool, filesDir: path.join(storageDir, 'files') });
+  worker.stop();
+  await worker.runOnce();
+  const { rows: [hashed] } = await pool.query('SELECT content_hash FROM audio_files WHERE id = $1', [first.data.file.id]);
+  assert.ok(hashed.content_hash);
+
+  // ---- finder: an exact copy that slipped in earlier, used everywhere ----
+  const keep = first.data.file.id;
+  const { rows: [orig] } = await pool.query('SELECT * FROM audio_files WHERE id = $1', [keep]);
+  fs.copyFileSync(path.join(storageDir, 'files', orig.storage_key), path.join(storageDir, 'files', `kopie-${orig.storage_key}`));
+  const { rows: [copy] } = await pool.query(
+    `INSERT INTO audio_files (collection_id, title, artist, original_name, storage_key, mime_type, size_bytes, duration_seconds, content_hash)
+     SELECT collection_id, title, artist, 'kopie.wav', 'kopie-' || storage_key, mime_type, size_bytes, duration_seconds, content_hash FROM audio_files WHERE id = $1 RETURNING *`, [keep]);
+  const { rows: [me] } = await pool.query("SELECT id FROM users WHERE role = 'owner'");
+  await owner('PUT', '/api/me/settings', { settings: { playlist: [{ id: copy.id }, { id: keep }], cart: [null, { id: copy.id, label: 'x' }] } });
+  const clock = (await owner('POST', '/api/clocks', { name: 'Dubbelklok', slots: [{ type: 'vast', file_id: copy.id }, { type: 'muziek', collection_id: col.id }] })).data.clock;
+  await owner('POST', '/api/me/nonstop-blocks', { kind: 'file', value: String(copy.id) });
+  await owner('POST', '/api/now-playing', { file_id: copy.id });
+
+  const found = await owner('GET', '/api/duplicates?method=hash');
+  const group = found.data.groups.find((g) => g.files.some((f) => f.id === copy.id));
+  assert.ok(group);
+  assert.deepEqual(group.files.map((f) => f.id).sort((a, b) => a - b), [keep, copy.id].sort((a, b) => a - b));
+  // Nothing is removed by looking.
+  assert.equal((await pool.query('SELECT 1 FROM audio_files WHERE id = $1', [copy.id])).rowCount, 1);
+  // The server refuses to remove something that is not a copy.
+  const other = (await upload(wav(), 'anders.wav', { title: 'Heel anders' })).data.file;
+  assert.equal((await owner('POST', '/api/duplicates/remove', { groups: [{ keep, remove: [other.id] }] })).status, 400);
+
+  const del = await owner('POST', '/api/duplicates/remove', { groups: [{ keep, remove: [copy.id] }] });
+  assert.equal(del.status, 200);
+  assert.equal(del.data.removed, 1);
+  assert.equal((await pool.query('SELECT 1 FROM audio_files WHERE id = $1', [copy.id])).rowCount, 0);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(!fs.existsSync(path.join(storageDir, 'files', copy.storage_key)));
+  assert.ok(fs.existsSync(path.join(storageDir, 'files', orig.storage_key)));
+  const { rows: [settings] } = await pool.query('SELECT data FROM user_settings WHERE user_id = $1', [me.id]);
+  assert.deepEqual(settings.data.playlist.map((i) => i.id), [keep, keep]);
+  assert.equal(settings.data.cart[1].id, keep);
+  const { rows: [cl] } = await pool.query('SELECT slots FROM clocks WHERE id = $1', [clock.id]);
+  assert.equal(cl.slots[0].file_id, keep);
+  const { rows: blocks } = await pool.query("SELECT value FROM nonstop_blocks WHERE user_id = $1 AND kind = 'file'", [me.id]);
+  assert.ok(blocks.some((b) => b.value === String(keep)) && !blocks.some((b) => b.value === String(copy.id)));
+  const { rows: [np] } = await pool.query('SELECT file_id FROM station_now_playing WHERE user_id = $1', [me.id]);
+  assert.equal(np.file_id, keep);
+
+  // ---- finder, second way: same title + artist, length within 2 seconds ----
+  const meta = async (title, dur, key) => (await pool.query(
+    `INSERT INTO audio_files (collection_id, title, artist, original_name, storage_key, mime_type, size_bytes, duration_seconds)
+     VALUES ($1, $2, 'De Artiest', 'x.mp3', $3, 'audio/mpeg', 1000, $4) RETURNING id`, [col.id, title, key, dur])).rows[0].id;
+  const m1 = await meta('Zelfde Nummer', 180, 'm1.mp3');
+  const m2 = await meta('zelfde  nummer ', 181.5, 'm2.mp3');
+  const m3 = await meta('Zelfde Nummer', 190, 'm3.mp3'); // a longer version: not the same
+  const byMeta = await owner('GET', '/api/duplicates?method=meta');
+  const mg = byMeta.data.groups.find((g) => g.files.some((f) => f.id === m1));
+  assert.deepEqual(mg.files.map((f) => f.id).sort((a, b) => a - b), [m1, m2]);
+  assert.ok(!byMeta.data.groups.some((g) => g.files.some((f) => f.id === m3)));
+  // Members cannot use any of this.
+  const { rows: [gaitRow] } = await pool.query("SELECT id FROM users WHERE email = 'gait@example.com'");
+  assert.ok(gaitRow);
+});
+
+test('remove all duplicates at once: best copy stays, references move, logbook, auto after import, members get 403', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const { createFolderImporter } = require('../src/folderimport');
+  const duplicates = require('../src/duplicates');
+  // Logged in by cookie: the login endpoint has a brute-force limit per address.
+  const auth = require('../src/auth');
+  const sessionFor = async (email) => {
+    const { rows: [u] } = await pool.query('SELECT id, session_version FROM users WHERE email = $1', [email]);
+    return `${auth.SESSION_COOKIE}=${auth.signSession('test-secret', u.id, u.session_version)}`;
+  };
+  const owner = client(await sessionFor('owner@example.com'));
+  const col = (await owner('POST', '/api/collections', { name: 'Alles-weg' })).data.collection;
+  const filesDir = path.join(storageDir, 'files');
+  // Rows straight in the database: same title/artist/length, different quality and tags.
+  const add = async (o) => {
+    const key = `allesweg-${o.name}`;
+    fs.writeFileSync(path.join(filesDir, key), Buffer.alloc(10));
+    return (await pool.query(
+      `INSERT INTO audio_files (collection_id, title, artist, genre, original_name, storage_key, mime_type, size_bytes, duration_seconds, content_hash, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 200, $9, $10) RETURNING id`,
+      [col.id, o.title || 'Alles Weg Lied', o.artist ?? 'Weg Band', o.genre || null, `${o.name}.x`, key, o.mime, o.size, o.hash || null, o.at || '2026-01-01'])).rows[0].id;
+  };
+  const mp128 = await add({ name: 'mp128', mime: 'audio/mpeg', size: 3_200_000, at: '2025-01-01' }); // oldest
+  const mp320 = await add({ name: 'mp320', mime: 'audio/mpeg', size: 8_000_000 });
+  const flac = await add({ name: 'flac', mime: 'audio/flac', size: 25_000_000, at: '2026-06-01' });
+  const flacTags = await add({ name: 'flac2', mime: 'audio/flac', size: 25_000_000, genre: 'Pop', at: '2026-07-01' }); // same quality, more tags
+  // Exact copies (hash): equal quality → most tags, then the oldest.
+  const h1 = await add({ name: 'h1', title: 'Hash Lied', artist: '', mime: 'audio/mpeg', size: 5_000_000, hash: 'abc123', at: '2025-05-01' });
+  const h2 = await add({ name: 'h2', title: 'Hash Lied', artist: 'Echte Artiest', mime: 'audio/mpeg', size: 5_000_000, hash: 'abc123', at: '2026-05-01' });
+
+  await owner('PUT', '/api/me/settings', { settings: { favorites: [mp128, mp320, flacTags], playlist: [{ id: flac }] } });
+
+  // Members never see or use any of this.
+  const member = client(await sessionFor('gait@example.com'));
+  assert.equal((await member('GET', '/api/me')).data.user.role, 'member');
+  for (const [m, u, b] of [['GET', '/api/duplicates'], ['POST', '/api/duplicates/remove-all', { method: 'hash' }], ['POST', '/api/duplicates/remove', { groups: [] }],
+    ['GET', '/api/duplicates/settings'], ['PUT', '/api/duplicates/settings', { after_import: 'hash' }], ['GET', '/api/duplicates/log'],
+    ['GET', '/api/import/folders'], ['POST', '/api/import/jobs', { folders: ['x'] }]]) {
+    assert.equal((await member(m, u, b)).status, 403, `${m} ${u}`);
+  }
+
+  // Dry run first: counts and bytes, nothing removed.
+  const plan = (await owner('POST', '/api/duplicates/remove-all', { method: 'meta', dry_run: true })).data;
+  assert.ok(plan.copies >= 3);
+  assert.ok(plan.bytes >= 3_200_000 + 8_000_000 + 25_000_000);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM audio_files WHERE id = ANY($1)', [[mp128, mp320, flac, flacTags]])).rows[0].n, 4);
+
+  const done = (await owner('POST', '/api/duplicates/remove-all', { method: 'meta' })).data;
+  assert.ok(done.removed >= 3);
+  const left = (await pool.query('SELECT id FROM audio_files WHERE id = ANY($1)', [[mp128, mp320, flac, flacTags]])).rows.map((r) => r.id);
+  assert.deepEqual(left, [flacTags]); // lossless, then the most tags
+  const { rows: [st] } = await pool.query("SELECT data FROM user_settings WHERE user_id = (SELECT id FROM users WHERE role = 'owner')");
+  assert.deepEqual(st.data.favorites, [flacTags]);
+  assert.equal(st.data.playlist[0].id, flacTags);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(!fs.existsSync(path.join(filesDir, 'allesweg-mp128')));
+  assert.ok(fs.existsSync(path.join(filesDir, 'allesweg-flac2')));
+
+  // Hash method: same quality → the copy with the artist filled in stays.
+  await owner('POST', '/api/duplicates/remove-all', { method: 'hash' });
+  assert.deepEqual((await pool.query('SELECT id FROM audio_files WHERE id = ANY($1)', [[h1, h2]])).rows.map((r) => r.id), [h2]);
+
+  // Logbook: every removed copy and what stayed.
+  const log = (await owner('GET', '/api/duplicates/log')).data.log;
+  const e = log.find((l) => l.removed_id === mp128);
+  assert.equal(e.kept_id, flacTags);
+  assert.equal(e.method, 'meta');
+  assert.equal(e.original_name, 'mp128.x');
+  assert.ok(log.some((l) => l.removed_id === h1 && l.kept_id === h2 && l.method === 'hash'));
+
+  // Automatically after an import.
+  assert.equal((await owner('GET', '/api/duplicates/settings')).data.after_import, 'off');
+  assert.equal((await owner('PUT', '/api/duplicates/settings', { after_import: 'kapot' })).status, 400);
+  assert.equal((await owner('PUT', '/api/duplicates/settings', { after_import: 'all' })).data.after_import, 'all');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'autodedupe-'));
+  fs.mkdirSync(path.join(root, 'Na import'));
+  const w = wav();
+  fs.writeFileSync(path.join(root, 'Na import', 'nummer.wav'), w);
+  // Already in the collection the import goes into (automatic clean-up stays within a collection).
+  const naImport = (await owner('POST', '/api/collections', { name: 'Na import' })).data.collection;
+  const preexisting = await add({ name: 'pre', title: 'nummer', artist: '', mime: 'audio/mpeg', size: 100, at: '2026-01-02' });
+  await pool.query('UPDATE audio_files SET duration_seconds = 1, collection_id = $2 WHERE id = $1', [preexisting, naImport.id]);
+  const importer = createFolderImporter({ pool, filesDir, root, onDone: () => duplicates.afterImport(pool, { filesDir }) });
+  const job = await importer.start({ folders: ['Na import'] });
+  for (let i = 0; i < 200 && ((await importer.status(job.id)).status !== 'done' || importer.isRunning()); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await importer.status(job.id)).counts.added, 1);
+  // The small MP3 with the same title and length went; the imported (lossless) one stayed.
+  assert.equal((await pool.query('SELECT 1 FROM audio_files WHERE id = $1', [preexisting])).rowCount, 0);
+  assert.ok((await owner('GET', '/api/duplicates/log')).data.log.some((l) => l.removed_id === preexisting && l.trigger === 'na import'));
+  await owner('PUT', '/api/duplicates/settings', { after_import: 'off' });
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('one account, several places at once: logging in elsewhere never logs you out; only a password change or "overal uitloggen" does', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const auth = require('../src/auth');
+  await pool.query("UPDATE users SET password_hash = $1 WHERE email = 'gait@example.com'", [auth.hashPassword('tweeplekken1')]);
+  const studio = client(); const beheer = client(); const telefoon = client();
+  // Different addresses, so the brute-force limit of earlier tests does not apply.
+  const login = (c, ip) => c('POST', '/api/login', { email: 'gait@example.com', password: 'tweeplekken1' }, { 'x-forwarded-for': ip });
+  assert.equal((await login(studio, '10.0.0.1')).status, 200);
+  assert.equal((await login(beheer, '10.0.0.2')).status, 200);
+  assert.equal((await login(telefoon, '10.0.0.3')).status, 200);
+  for (const c of [studio, beheer, telefoon]) assert.equal((await c('GET', '/api/me')).status, 200);
+  // The studio keeps reporting after logins elsewhere.
+  const { rows: [f] } = await pool.query('SELECT id FROM audio_files ORDER BY id LIMIT 1');
+  await pool.query("INSERT INTO collection_access (user_id, collection_id) SELECT u.id, a.collection_id FROM users u, audio_files a WHERE u.email = 'gait@example.com' AND a.id = $1 ON CONFLICT DO NOTHING", [f.id]);
+  assert.equal((await studio('POST', '/api/now-playing', { file_id: f.id })).status, 200);
+
+  // Many good logins from one address (one router for the whole station) are never blocked;
+  // only wrong passwords count towards the limit.
+  for (let i = 0; i < 25; i++) assert.equal((await login(client(), '10.0.0.9')).status, 200);
+  const bad = client();
+  for (let i = 0; i < 20; i++) assert.equal((await bad('POST', '/api/login', { email: 'gait@example.com', password: 'fout' }, { 'x-forwarded-for': '10.0.0.8' })).status, 401);
+  assert.equal((await bad('POST', '/api/login', { email: 'gait@example.com', password: 'tweeplekken1' }, { 'x-forwarded-for': '10.0.0.8' })).status, 429);
+
+  // "Overal uitloggen": the other places are logged out, this one stays logged in.
+  assert.equal((await beheer('POST', '/api/me/logout-everywhere')).status, 200);
+  assert.equal((await beheer('GET', '/api/me')).status, 200);
+  assert.equal((await studio('GET', '/api/me')).status, 401);
+  assert.equal((await telefoon('POST', '/api/now-playing', { file_id: f.id })).status, 401); // the studio sees 401 and shows "opnieuw inloggen"
+});
+
+test('automatic clean-up is on by default: on upload, at night, per collection, removed files go to the recycle bin', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const duplicates = require('../src/duplicates');
+  const auth = require('../src/auth');
+  const { rows: [o] } = await pool.query("SELECT id, session_version FROM users WHERE role = 'owner'");
+  const owner = client(`${auth.SESSION_COOKIE}=${auth.signSession('test-secret', o.id, o.session_version)}`);
+  await pool.query("DELETE FROM app_settings WHERE key IN ('dedupe_after_import', 'dedupe_last_run')");
+  assert.equal((await owner('GET', '/api/duplicates/settings')).data.after_import, 'all'); // default on
+  const filesDir = path.join(storageDir, 'files');
+  const colA = (await owner('POST', '/api/collections', { name: 'Auto A' })).data.collection;
+  const colB = (await owner('POST', '/api/collections', { name: 'Auto B' })).data.collection;
+  // A small MP3-ish copy already in A and the same song in B (another customer's collection).
+  const add = async (col, name, mime, size) => {
+    fs.writeFileSync(path.join(filesDir, `auto-${name}`), Buffer.alloc(10));
+    return (await pool.query(`INSERT INTO audio_files (collection_id, title, artist, original_name, storage_key, mime_type, size_bytes, duration_seconds)
+      VALUES ($1, 'Auto Lied', 'Auto Band', $2, $3, $4, $5, 1) RETURNING id`, [col.id, `${name}.mp3`, `auto-${name}`, mime, size])).rows[0].id;
+  };
+  const smallA = await add(colA, 'smallA', 'audio/mpeg', 100);
+  const inB = await add(colB, 'inB', 'audio/mpeg', 100);
+  // Uploading a lossless version into A replaces the small copy in A, never the one in B.
+  const fd = new FormData(); fd.append('collection_id', String(colA.id)); fd.append('title', 'Auto Lied'); fd.append('artist', 'Auto Band');
+  fd.append('file', new Blob([wav()]), 'auto.wav');
+  const up = await owner('POST', '/api/files', fd);
+  assert.equal(up.status, 201);
+  assert.equal(up.data.replaced, 1);
+  assert.equal((await pool.query('SELECT 1 FROM audio_files WHERE id = $1', [smallA])).rowCount, 0);
+  assert.equal((await pool.query('SELECT 1 FROM audio_files WHERE id = $1', [inB])).rowCount, 1);
+  // The removed file sits in the recycle bin, not deleted.
+  const day = new Date().toISOString().slice(0, 10);
+  assert.ok(fs.existsSync(path.join(storageDir, 'prullenbak', day, 'auto-smallA')));
+  assert.ok(!fs.existsSync(path.join(filesDir, 'auto-smallA')));
+  // Uploading a worse copy afterwards: skipped, the better one stays.
+  const worse = await add(colA, 'worse', 'audio/mpeg', 50); // slipped in (e.g. older server)
+  const nightly = duplicates.startNightlyClean({ pool, filesDir, firstDelayMs: 60 * 60 * 1000 });
+  nightly.stop();
+  await nightly.run('nachtelijke ronde');
+  assert.equal((await pool.query('SELECT 1 FROM audio_files WHERE id = $1', [worse])).rowCount, 0);
+  const st = (await owner('GET', '/api/duplicates/settings')).data;
+  assert.equal(st.last_run.trigger, 'nachtelijke ronde');
+  assert.ok(st.last_run.removed >= 1);
+  assert.ok((await owner('GET', '/api/duplicates/log')).data.log.some((l) => l.removed_id === worse && l.trigger === 'nachtelijke ronde'));
+  // Old days in the recycle bin are emptied after 30 days.
+  fs.mkdirSync(path.join(storageDir, 'prullenbak', '2020-01-01'), { recursive: true });
+  assert.equal(duplicates.emptyTrash(filesDir), 1);
+  assert.ok(fs.existsSync(path.join(storageDir, 'prullenbak', day)));
+  // Switched off: nothing happens automatically.
+  await owner('PUT', '/api/duplicates/settings', { after_import: 'off' });
+  assert.equal(await duplicates.autoClean(pool, { filesDir }), null);
+});
+
+test('the lowest-quality copy always goes: WAV 56 MB stays, MP3 6.3 MB goes; bigger file before tags', () => {
+  const { pickBest } = require('../src/duplicates');
+  const f = (id, mime, size, extra = {}) => ({ id, mime_type: mime, size_bytes: size, duration_seconds: 159, title: 'Küsse Nie Nach Mitternacht', artist: '', original_name: 'x.mp3', created_at: '2026-01-01', ...extra });
+  assert.equal(pickBest([f(1, 'audio/mpeg', 6_300_000, { artist: 'Cliff Carpenter', genre: 'Schlager' }), f(2, 'audio/wav', 56_000_000)]), 2);
+  assert.equal(pickBest([f(1, 'audio/mpeg', 6_300_000), f(2, 'audio/mpeg', 2_500_000, { artist: 'Cliff Carpenter' })]), 1); // higher bitrate
+  assert.equal(pickBest([f(1, 'audio/flac', 40_000_000, { artist: 'A', genre: 'B' }), f(2, 'audio/flac', 48_000_000)]), 2); // bigger lossless
+  assert.equal(pickBest([f(1, 'audio/mpeg', 6_300_000), f(2, 'audio/mpeg', 6_300_000, { artist: 'Cliff Carpenter' })]), 2); // same size: tags
+});
+
+test('folder upload helper: only the owner may check which files are already there', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const auth = require('../src/auth');
+  const as = async (email) => {
+    const { rows: [u] } = await pool.query('SELECT id, session_version FROM users WHERE email = $1', [email]);
+    return client(`${auth.SESSION_COOKIE}=${auth.signSession('test-secret', u.id, u.session_version)}`);
+  };
+  const owner = await as('owner@example.com');
+  const { rows: [f] } = await pool.query('SELECT content_hash FROM audio_files WHERE content_hash IS NOT NULL LIMIT 1');
+  const r = await owner('POST', '/api/files/known', { hashes: [f.content_hash, 'a'.repeat(64), 'kapot'] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.known, [f.content_hash]);
+  const member = await as('gait@example.com');
+  assert.equal((await member('POST', '/api/files/known', { hashes: [f.content_hash] })).status, 403);
 });

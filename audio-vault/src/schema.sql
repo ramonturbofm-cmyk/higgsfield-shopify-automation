@@ -188,3 +188,60 @@ CREATE TABLE IF NOT EXISTS music_wishes (
   handled_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS music_wishes_open_idx ON music_wishes (created_at DESC) WHERE status = 'open';
+
+-- Content hash (SHA-256 of the file as it came in) to skip and find duplicates.
+-- NULL = not computed yet: filled in the background for existing files.
+ALTER TABLE audio_files ADD COLUMN IF NOT EXISTS content_hash TEXT;
+CREATE INDEX IF NOT EXISTS audio_files_hash_idx ON audio_files (content_hash) WHERE content_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS audio_files_hash_todo_idx ON audio_files (id) WHERE content_hash IS NULL;
+ALTER TABLE audio_files ADD COLUMN IF NOT EXISTS hash_failed BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- "Map importeren": a folder on the server PC chosen by the owner/admin, imported in the
+-- background. Every file is a row, so a job survives a restart and continues where it was.
+CREATE TABLE IF NOT EXISTS import_jobs (
+  id          SERIAL PRIMARY KEY,
+  folders     TEXT[] NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'scanning' CHECK (status IN ('scanning', 'running', 'paused', 'done', 'cancelled', 'error')),
+  ignored     INTEGER NOT NULL DEFAULT 0,
+  message     TEXT NOT NULL DEFAULT '',
+  created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  finished_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS import_items (
+  id            BIGSERIAL PRIMARY KEY,
+  job_id        INTEGER NOT NULL REFERENCES import_jobs(id) ON DELETE CASCADE,
+  path          TEXT NOT NULL,
+  collection_id INTEGER REFERENCES collections(id) ON DELETE CASCADE,
+  status        TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'added', 'duplicate', 'known', 'failed')),
+  file_id       INTEGER REFERENCES audio_files(id) ON DELETE SET NULL,
+  error         TEXT
+);
+CREATE INDEX IF NOT EXISTS import_items_todo_idx ON import_items (job_id, id) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS import_items_status_idx ON import_items (job_id, status);
+
+-- Settings for the whole server (owner/admins), e.g. removing duplicates after an import.
+CREATE TABLE IF NOT EXISTS app_settings (
+  key        TEXT PRIMARY KEY,
+  value      JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Logbook of every duplicate copy that was removed, so it can be checked afterwards.
+CREATE TABLE IF NOT EXISTS dedupe_log (
+  id              BIGSERIAL PRIMARY KEY,
+  removed_id      INTEGER NOT NULL,
+  kept_id         INTEGER,
+  title           TEXT NOT NULL,
+  artist          TEXT NOT NULL DEFAULT '',
+  original_name   TEXT NOT NULL DEFAULT '',
+  storage_key     TEXT NOT NULL DEFAULT '',
+  source_path     TEXT,
+  collection_name TEXT NOT NULL DEFAULT '',
+  size_bytes      BIGINT NOT NULL DEFAULT 0,
+  method          TEXT NOT NULL,
+  trigger         TEXT NOT NULL DEFAULT 'hand',
+  user_id         INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS dedupe_log_created_idx ON dedupe_log (created_at DESC, id DESC);

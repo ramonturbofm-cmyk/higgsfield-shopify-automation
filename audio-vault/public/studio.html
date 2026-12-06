@@ -110,6 +110,7 @@
   <span class="sys hidden" id="sys-clients" title="Ingelogde gebruikers die de server de laatste 2 minuten gebruikten">CLIENTS <b></b></span>
   <span id="status-outputs"></span>
   <span id="status-quality"></span>
+  <span id="status-onair" title="Of de studio doorgeeft wat er speelt aan je station (RDS, website, Nu op de radio)"></span>
   <span id="status-msg"></span>
   <span class="muted keys" title="Sneltoetsen">Spatie start · N volgende · P pauze · F fade · A auto · O nonstop · ←→ spoelen · D dashboard</span>
   <button class="mini" id="btn-log" title="Logboek openen/sluiten">LOG <span id="log-badge" class="log-badge hidden"></span></button>
@@ -239,6 +240,9 @@
     <h3>Nu op de radio</h3>
     <p class="muted" style="margin:0 0 6px">Jouw eigen pagina met wat er bij jou speelt — voor een scherm in de studio of op je website. Alleen wie de link heeft, ziet hem.</p>
     <div style="display:flex;gap:6px"><input id="set-nowlink" readonly><button type="button" class="mini" id="btn-copy-nowlink">Kopieer</button></div>
+    <p class="muted" style="margin:8px 0 6px">Link voor RDS (TurboMPX) of je website — wat er nu speelt bij <b>jouw</b> station:</p>
+    <div style="display:flex;gap:6px"><input id="set-rdslink" readonly><button type="button" class="mini" id="btn-copy-rdslink">Kopieer</button></div>
+    <p class="muted" id="set-onair-check" style="margin:6px 0 0"></p>
 
     <h3>Uurklok</h3>
     <label class="check"><input type="checkbox" id="set-clockauto"> Automatisch bijplannen: zodra de playlist bijna leeg is, wordt het volgende uur gevuld volgens de weekplanning (24/7 automatisch)</label>

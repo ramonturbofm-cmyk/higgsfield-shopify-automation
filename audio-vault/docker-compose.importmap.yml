@@ -1,0 +1,12 @@
+# "Map importeren" (2.19.0) for an installation whose docker-compose.yml is older:
+# adds the import folder without replacing that file. Add it to the compose command:
+#
+#   docker compose -f docker-compose.yml [other files] -f docker-compose.importmap.yml up -d --build app
+#
+# Folder on this PC: IMPORT_PICK_DIR in .env, default .\importmap next to this file.
+services:
+  app:
+    environment:
+      PICK_IMPORT_DIR: /importmap
+    volumes:
+      - ${IMPORT_PICK_DIR:-./importmap}:/importmap:ro

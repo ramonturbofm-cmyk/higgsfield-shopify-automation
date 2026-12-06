@@ -5,7 +5,9 @@ const multer = require('multer');
 const auth = require('./auth');
 const lib = require('./library');
 const { createDavRouter } = require('./dav');
-const { AUDIO_TYPES, ingestFile, replaceAudio } = require('./ingest');
+const { AUDIO_TYPES, ingestFile, replaceAudio, hashFile, findDuplicate } = require('./ingest');
+const { createFolderImporter } = require('./folderimport');
+const duplicates = require('./duplicates');
 const { createClockRouter } = require('./clocks');
 const nonstop = require('./nonstop');
 const { createTranscoder } = require('./transcode');
@@ -44,12 +46,19 @@ function publicFile(f) {
   };
 }
 
-function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 500, cacheMaxBytes = 20e9 }) {
+function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 500, cacheMaxBytes = 20e9, pickImportDir = process.env.PICK_IMPORT_DIR, importJobs = 2, log = console.log }) {
   const filesDir = path.join(storageDir, 'files');
   const tmpDir = path.join(storageDir, 'tmp');
   fs.mkdirSync(filesDir, { recursive: true });
   fs.mkdirSync(tmpDir, { recursive: true });
   const transcoder = createTranscoder({ filesDir, cacheDir: path.join(storageDir, 'cache'), maxBytes: cacheMaxBytes });
+  // "Map importeren": folders in the import folder on the server PC (Docker: /importmap).
+  const importer = createFolderImporter({
+    pool, filesDir, root: pickImportDir ? path.resolve(pickImportDir) : null, jobs: importJobs,
+    log: (l) => log(`[map importeren] ${l}`),
+    // "Na elke import dubbele nummers verwijderen" (when switched on).
+    onDone: () => duplicates.afterImport(pool, { filesDir, transcoder, log: (l) => log(`[dubbel] ${l}`) }),
+  });
 
   const app = express();
   app.set('trust proxy', 1);
@@ -103,17 +112,20 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
   });
   const requireAdmin = (req, res, next) => (lib.isAdmin(req.user) ? next() : next(new HttpError(403, 'Alleen voor beheerders')));
 
-  // Very small brute-force guard for login / invite endpoints.
+  // Very small brute-force guard for login / invite endpoints. Only FAILED attempts
+  // count: everyone at one location (studio, office, phone behind the same router)
+  // shares one address, and logging in on several devices must keep working.
   const attempts = new Map();
-  function throttle(req) {
-    const key = req.ip;
+  function attemptEntry(req) {
     const now = Date.now();
-    const entry = attempts.get(key) || { count: 0, reset: now + 15 * 60 * 1000 };
-    if (entry.reset < now) { entry.count = 0; entry.reset = now + 15 * 60 * 1000; }
-    entry.count += 1;
-    attempts.set(key, entry);
-    if (entry.count > 20) throw new HttpError(429, 'Te veel pogingen, probeer het over een kwartier opnieuw');
+    let entry = attempts.get(req.ip);
+    if (!entry || entry.reset < now) { entry = { count: 0, reset: now + 15 * 60 * 1000 }; attempts.set(req.ip, entry); }
+    return entry;
   }
+  function throttle(req) {
+    if (attemptEntry(req).count >= 20) throw new HttpError(429, 'Te veel mislukte pogingen, probeer het over een kwartier opnieuw');
+  }
+  const failedAttempt = (req) => { attemptEntry(req).count += 1; };
 
   function validPassword(password) {
     if (typeof password !== 'string' || password.length < 10) throw new HttpError(400, 'Wachtwoord moet minstens 10 tekens zijn');
@@ -142,9 +154,9 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     validPassword(password);
     // Only the very first account can be created this way; it becomes the owner.
     const { rows } = await pool.query(
-      `INSERT INTO users (email, name, role, password_hash)
-       SELECT $1, $2, 'owner', $3 WHERE NOT EXISTS (SELECT 1 FROM users) RETURNING *`,
-      [String(email).trim().toLowerCase(), String(name).trim(), auth.hashPassword(password)]);
+      `INSERT INTO users (email, name, role, password_hash, station_key)
+       SELECT $1, $2, 'owner', $3, $4 WHERE NOT EXISTS (SELECT 1 FROM users) RETURNING *`,
+      [String(email).trim().toLowerCase(), String(name).trim(), auth.hashPassword(password), auth.randomToken()]);
     if (!rows.length) throw new HttpError(409, 'Er is al een eigenaar ingesteld');
     setSession(req, res, rows[0]);
     res.json({ user: publicUser(rows[0]) });
@@ -156,6 +168,7 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     const { rows } = await pool.query('SELECT * FROM users WHERE email = $1', [String(email || '').trim().toLowerCase()]);
     const user = rows[0];
     if (!user || user.disabled || !auth.verifyPassword(String(password || ''), user.password_hash)) {
+      failedAttempt(req);
       throw new HttpError(401, 'Onjuiste e-mail of wachtwoord');
     }
     if (lib.isExpired(user)) throw new HttpError(403, 'Je proefperiode of abonnement is afgelopen. Neem contact op om verder te gaan.');
@@ -173,7 +186,7 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     const { rows } = await pool.query(
       'SELECT name, email FROM users WHERE invite_token_hash = $1 AND invite_expires_at > now() AND NOT disabled',
       [auth.sha256(req.params.token)]);
-    if (!rows.length) throw new HttpError(404, 'Uitnodiging is ongeldig of verlopen');
+    if (!rows.length) { failedAttempt(req); throw new HttpError(404, 'Uitnodiging is ongeldig of verlopen'); }
     res.json(rows[0]);
   }));
 
@@ -185,7 +198,7 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
               session_version = session_version + 1
         WHERE invite_token_hash = $2 AND invite_expires_at > now() AND NOT disabled RETURNING *`,
       [auth.hashPassword(req.body.password), auth.sha256(req.params.token)]);
-    if (!rows.length) throw new HttpError(404, 'Uitnodiging is ongeldig of verlopen');
+    if (!rows.length) { failedAttempt(req); throw new HttpError(404, 'Uitnodiging is ongeldig of verlopen'); }
     setSession(req, res, rows[0]);
     res.json({ user: publicUser(rows[0]) });
   }));
@@ -221,6 +234,15 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
       'UPDATE users SET password_hash = $1, session_version = session_version + 1 WHERE id = $2 RETURNING *',
       [auth.hashPassword(next), req.user.id]);
     setSession(req, res, rows[0]);
+    res.json({ ok: true });
+  }));
+
+  // Logging in on another device never logs you out here: sessions are signed cookies,
+  // any number at once. Only a new password, an accepted invite link, blocking the
+  // account or this button end the others.
+  app.post('/api/me/logout-everywhere', requireUser, wrap(async (req, res) => {
+    const { rows } = await pool.query('UPDATE users SET session_version = session_version + 1 WHERE id = $1 RETURNING *', [req.user.id]);
+    setSession(req, res, rows[0]); // stay logged in on this device
     res.json({ ok: true });
   }));
 
@@ -266,9 +288,9 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     let user;
     try {
       ({ rows: [user] } = await pool.query(
-        `INSERT INTO users (email, name, role, plan, access_until)
-         VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + make_interval(days => $5::int) END) RETURNING *`,
-        [String(email).trim().toLowerCase(), String(name).trim(), role, role === 'member' ? plan : null, role === 'member' ? trialDays : null]));
+        `INSERT INTO users (email, name, role, plan, access_until, station_key)
+         VALUES ($1, $2, $3, $4, CASE WHEN $5::int IS NULL THEN NULL ELSE now() + make_interval(days => $5::int) END, $6) RETURNING *`,
+        [String(email).trim().toLowerCase(), String(name).trim(), role, role === 'member' ? plan : null, role === 'member' ? trialDays : null, auth.randomToken()]));
     } catch (err) {
       if (err.code === '23505') throw new HttpError(409, 'Dit e-mailadres bestaat al');
       throw err;
@@ -477,16 +499,46 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
 
       // Original names arrive as latin1 from multer; restore UTF-8 (é, ü, ...).
       const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8');
+      // Exactly this file is already in the database: skip it (a member only counts the
+      // collections they can see).
+      const contentHash = await hashFile(tmp);
+      const visible = lib.isAdmin(req.user) ? null : (await lib.listCollections(pool, req.user)).map((c) => c.id);
+      const dup = await findDuplicate(pool, contentHash, visible);
+      if (dup) {
+        return res.status(409).json({
+          error: `Staat er al in: ${dup.artist ? `${dup.artist} – ` : ''}${dup.title} (collectie ${dup.collection_name})`,
+          duplicate: { ...publicFile(dup), collection_name: dup.collection_name },
+        });
+      }
       const row = await ingestFile({
-        pool, filesDir, source: tmp, move: true, originalName, collectionId, userId: req.user.id,
+        pool, filesDir, source: tmp, move: true, originalName, collectionId, userId: req.user.id, contentHash,
         overrides: { title: req.body.title, artist: req.body.artist, tags: req.body.tags },
       });
-      const rows = [row];
-      lib.logAccess(pool, req.user.id, rows[0].id, 'upload', 'web');
-      res.status(201).json({ file: publicFile(rows[0]) });
+      lib.logAccess(pool, req.user.id, row.id, 'upload', 'web');
+      // Automatic clean-up (on unless switched off): the same track with the same length
+      // already in this collection → the best version stays, the other goes.
+      const clean = await duplicates.autoClean(pool, {
+        filesDir, transcoder, collectionId, trigger: 'bij uploaden', log: (l) => log(`[dubbel] ${l}`),
+      }).catch((err) => { log(`[dubbel] ${err.message}`); return null; });
+      if (clean && clean.removed_ids.includes(row.id)) {
+        return res.status(409).json({ error: 'Er staat al een betere versie van dit nummer in deze collectie', duplicate: { id: null }, replaced: 0 });
+      }
+      res.status(201).json({ file: publicFile(row), replaced: clean ? clean.removed : 0 });
     } finally {
       if (tmp && fs.existsSync(tmp)) fs.unlinkSync(tmp);
     }
+  }));
+
+  // Which of these content hashes are already in the database (owner only: the folder
+  // upload on the "Map importeren" page). Lets a folder upload skip files before sending them,
+  // so stopping and starting again costs nothing.
+  app.post('/api/files/known', requireUser, wrap(async (req, res) => {
+    if (req.user.role !== 'owner') throw new HttpError(403, 'Alleen voor de eigenaar');
+    const hashes = (Array.isArray(req.body && req.body.hashes) ? req.body.hashes : [])
+      .map(String).filter((x) => /^[0-9a-f]{64}$/.test(x)).slice(0, 500);
+    if (!hashes.length) return res.json({ known: [] });
+    const { rows } = await pool.query('SELECT DISTINCT content_hash FROM audio_files WHERE content_hash = ANY($1)', [hashes]);
+    res.json({ known: rows.map((r) => r.content_hash) });
   }));
 
   async function editableFile(req) {
@@ -809,17 +861,37 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
          duration_seconds = EXCLUDED.duration_seconds, started_at = now()`,
       [req.user.id, file.id, file.title, file.artist, length]);
     lib.logAccess(pool, req.user.id, file.id, 'onair', 'studio');
-    res.json({ ok: true });
+    // Always the station of whoever is logged in (by account, not by code), so it works
+    // the same when the code was made after logging in.
+    res.json({ ok: true, station: await stationKey(req.user) });
   }));
 
-  // Your own private link for the public "Nu op de radio" page.
+  // Every account has a code; this only fills one in for an account that somehow has none.
+  async function stationKey(user) {
+    if (user.station_key) return user.station_key;
+    const { rows: [u] } = await pool.query(
+      'UPDATE users SET station_key = coalesce(station_key, $1) WHERE id = $2 RETURNING station_key', [auth.randomToken(), user.id]);
+    user.station_key = u.station_key;
+    return u.station_key;
+  }
+
+  // Your own links: the public "Nu op de radio" page and the now-playing data for RDS
+  // (TurboMPX) or a website, plus what this server has on air for you right now, so you
+  // can check that the studio is really reporting here.
   app.get('/api/me/station-link', requireUser, wrap(async (req, res) => {
-    let key = req.user.station_key;
-    if (!key) {
-      key = auth.randomToken();
-      await pool.query('UPDATE users SET station_key = $1 WHERE id = $2', [key, req.user.id]);
-    }
-    res.json({ url: req.user.role === 'owner' ? `${baseUrl(req)}/nu.html` : `${baseUrl(req)}/nu.html?station=${key}` });
+    const key = await stationKey(req.user);
+    const { rows: [current] } = await pool.query(
+      'SELECT title, artist, started_at FROM station_now_playing WHERE user_id = $1', [req.user.id]);
+    const { rows: [last] } = await pool.query(
+      "SELECT created_at FROM access_log WHERE user_id = $1 AND action = 'onair' ORDER BY created_at DESC LIMIT 1", [req.user.id]);
+    res.json({
+      station_key: key,
+      url: req.user.role === 'owner' ? `${baseUrl(req)}/nu.html` : `${baseUrl(req)}/nu.html?station=${key}`,
+      page_url: `${baseUrl(req)}/nu.html?station=${key}`,
+      now_playing_url: `${baseUrl(req)}/api/now-playing?station=${key}`,
+      now_playing: current || null,
+      last_report_at: last ? last.created_at : null,
+    });
   }));
 
   // Public: what is on air now plus the last few items (for a website, RDS, a studio screen).
@@ -839,6 +911,72 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
   }));
 
   app.use('/api', createClockRouter({ pool, requireUser, requireAdmin, wrap, HttpError }));
+
+  // ---------- map importeren (owner/admins) ----------
+  const asHttp = (fn) => wrap(async (req, res) => {
+    try { await fn(req, res); } catch (err) { throw err.status ? new HttpError(err.status, err.message) : err; }
+  });
+  app.get('/api/import/folders', requireUser, requireAdmin, asHttp(async (req, res) => {
+    res.json({ available: importer.available(), folders: importer.listFolders(), jobs: await importer.recent() });
+  }));
+  app.post('/api/import/jobs', requireUser, requireAdmin, asHttp(async (req, res) => {
+    const job = await importer.start({ folders: req.body && req.body.folders, userId: req.user.id });
+    res.status(201).json({ job: await importer.status(job.id) });
+  }));
+  app.get('/api/import/jobs/:id', requireUser, requireAdmin, asHttp(async (req, res) => {
+    const job = await importer.status(Number(req.params.id));
+    if (!job) throw new HttpError(404, 'Import niet gevonden');
+    res.json({ job });
+  }));
+  app.get('/api/import/jobs/:id/items', requireUser, requireAdmin, asHttp(async (req, res) => {
+    const which = ['failed', 'duplicate', 'added', 'known'].includes(req.query.status) ? req.query.status : 'failed';
+    res.json({ items: await importer.items(Number(req.params.id), which) });
+  }));
+  app.post('/api/import/jobs/:id/:action', requireUser, requireAdmin, asHttp(async (req, res) => {
+    const id = Number(req.params.id);
+    const act = { pause: importer.pause, resume: importer.resume, cancel: importer.cancel, retry: importer.retryFailed }[req.params.action];
+    if (!act) throw new HttpError(404, 'Onbekende actie');
+    await act(id);
+    res.json({ job: await importer.status(id) });
+  }));
+
+  // ---------- dubbele nummers (owner/admins) ----------
+  app.get('/api/duplicates', requireUser, requireAdmin, asHttp(async (req, res) => {
+    const method = req.query.method === 'meta' ? 'meta' : 'hash';
+    const result = await duplicates.findGroups(pool, method);
+    const { rows: [h] } = await pool.query(
+      'SELECT count(*) FILTER (WHERE content_hash IS NULL AND NOT hash_failed)::int AS todo, count(*)::int AS total FROM audio_files');
+    res.json({ ...result, hash_todo: h.todo, total_files: h.total });
+  }));
+  app.post('/api/duplicates/remove', requireUser, requireAdmin, asHttp(async (req, res) => {
+    const method = req.body && req.body.method === 'meta' ? 'meta' : 'hash';
+    const { removed, files } = await duplicates.removeDuplicates(pool, req.body && req.body.groups, { method, userId: req.user.id });
+    duplicates.deleteStoredFiles(filesDir, files, transcoder);
+    for (const f of files) lib.logAccess(pool, req.user.id, null, 'dedupe', `${f.artist ? `${f.artist} - ` : ''}${f.title}`);
+    res.json({ removed, bytes: files.reduce((n, f) => n + Number(f.size_bytes), 0) });
+  }));
+  // "Alle dubbele verwijderen": dry_run counts first (for the confirmation), then it runs.
+  let removingAll = false;
+  app.post('/api/duplicates/remove-all', requireUser, requireAdmin, asHttp(async (req, res) => {
+    const method = req.body && req.body.method === 'meta' ? 'meta' : 'hash';
+    const dryRun = Boolean(req.body && req.body.dry_run);
+    if (!dryRun && removingAll) throw new HttpError(409, 'Er wordt al opgeruimd; wacht even');
+    if (!dryRun) removingAll = true;
+    try {
+      res.json(await duplicates.removeAll(pool, {
+        method, dryRun, userId: req.user.id, filesDir, transcoder, log: (l) => log(`[dubbel] ${l}`),
+      }));
+    } finally { if (!dryRun) removingAll = false; }
+  }));
+  app.get('/api/duplicates/settings', requireUser, requireAdmin, asHttp(async (req, res) => {
+    res.json({ after_import: await duplicates.autoSetting(pool), last_run: await duplicates.lastRun(pool), trash_days: duplicates.TRASH_DAYS });
+  }));
+  app.put('/api/duplicates/settings', requireUser, requireAdmin, asHttp(async (req, res) => {
+    res.json({ after_import: await duplicates.setAutoSetting(pool, req.body && req.body.after_import) });
+  }));
+  app.get('/api/duplicates/log', requireUser, requireAdmin, asHttp(async (req, res) => {
+    res.json({ log: await duplicates.readLog(pool, Math.min(5000, Number(req.query.limit) || 500)) });
+  }));
 
   app.get('/api/activity', requireUser, requireAdmin, wrap(async (req, res) => {
     const { rows } = await pool.query(
@@ -923,6 +1061,10 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     res.status(err.status || 500).json({ error: err.status ? err.message : 'Er ging iets mis op de server' });
   });
 
+  app.locals.folderImporter = importer;
+  app.locals.startNightlyClean = (opts = {}) => duplicates.startNightlyClean({
+    pool, filesDir, log: (l) => log(`[dubbel] ${l}`), ...opts,
+  });
   return app;
 }
 

@@ -367,16 +367,71 @@ async function loadDeck(deck, item) {
   }
 }
 
+// Tell the server what is on air (for RDS, the website and "Nu op de radio"). It always
+// goes to the station of whoever is logged in. A report that fails is tried again
+// (the newest one wins) and the status bar says so, instead of failing silently.
+const onAir = { want: undefined, sending: false, ok: null, error: '', at: null, retry: null };
+function reportOnAir(fileId) {
+  onAir.want = fileId;
+  clearTimeout(onAir.retry);
+  sendOnAir();
+}
+async function sendOnAir() {
+  if (onAir.sending || onAir.want === undefined) return;
+  const fileId = onAir.want;
+  onAir.sending = true;
+  try {
+    const r = await fetch('/api/now-playing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: fileId }) });
+    if (r.status === 401) { showLoggedOut(); throw new Error('niet meer ingelogd'); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `fout ${r.status}`);
+    if (onAir.want === fileId) onAir.want = undefined;
+    if (onAir.ok === false) logEvent('INFO', 'Nu op de radio wordt weer bijgewerkt');
+    onAir.ok = true; onAir.error = ''; onAir.at = new Date();
+  } catch (e) {
+    const msg = e.name === 'TypeError' ? 'server niet bereikbaar' : e.message;
+    if (onAir.ok !== false || onAir.error !== msg) logEvent('ERROR', `Nu op de radio niet bijgewerkt: ${msg}`);
+    onAir.ok = false; onAir.error = msg;
+    onAir.retry = setTimeout(sendOnAir, 15000);
+  } finally {
+    onAir.sending = false;
+    renderOnAirStatus();
+  }
+  if (onAir.want !== undefined && onAir.want !== fileId) sendOnAir(); // a newer item started meanwhile
+}
+function renderOnAirStatus() {
+  const el = $('status-onair');
+  if (!el) return;
+  if (onAir.ok === null) { el.textContent = ''; return; }
+  el.textContent = onAir.ok ? `📡 Station bijgewerkt ${fmtClock(onAir.at).slice(0, 5)}` : `⚠ Station NIET bijgewerkt: ${onAir.error}`;
+  el.style.color = onAir.ok ? '' : '#ff9f0a';
+}
+
+// Not logged in when the studio opens. In a browser: straight to the login page. In the
+// Windows app the login page opens in the second window (the studio window is kept for
+// the studio), so the studio says so and starts by itself as soon as the login worked —
+// e.g. right after "Andere server kiezen…" — instead of staying an empty screen.
+function notLoggedInAtStart() {
+  if (!window.onairUpdate) { location.href = '/'; return; }
+  showLoggedOut('Log in om de studio te starten (het inlogscherm opent in het andere venster).');
+  const wait = setInterval(async () => {
+    try {
+      const r = await fetch('/api/me', { cache: 'no-store' });
+      if (r.ok) { clearInterval(wait); location.reload(); }
+    } catch { /* server not reachable yet: keep waiting */ }
+  }, 2000);
+  location.href = '/'; // the app opens it in the second window
+}
+
 // A login that ran out (or was ended elsewhere): say so loudly instead of failing silently.
 let loggedOutShown = false;
-function showLoggedOut() {
+function showLoggedOut(text) {
   if (loggedOutShown) return;
   loggedOutShown = true;
-  logEvent('ERROR', 'Niet meer ingelogd: nummers kunnen niet worden geladen. Log opnieuw in.');
+  if (!text) logEvent('ERROR', 'Niet meer ingelogd: nummers kunnen niet worden geladen. Log opnieuw in.');
   const bar = document.createElement('div');
   bar.setAttribute('role', 'alert');
   bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:9999;background:#d70015;color:#fff;font:600 16px system-ui,sans-serif;padding:12px 16px;display:flex;gap:16px;align-items:center;justify-content:center';
-  bar.append('Je bent niet meer ingelogd: de studio kan geen nummers laden. Wat nu speelt, speelt door.');
+  bar.append(text || 'Je bent niet meer ingelogd: de studio kan geen nummers laden. Wat nu speelt, speelt door.');
   const btn = document.createElement('button');
   btn.textContent = 'Opnieuw inloggen';
   btn.style.cssText = 'font:inherit;padding:6px 14px;border-radius:8px;border:0;background:#fff;color:#d70015;cursor:pointer';
@@ -425,7 +480,7 @@ function startDeck(deck) {
   deck.audio.play().catch((e) => status(`Afspelen geblokkeerd: ${e.message}`));
   S.live = deck;
   logEvent('INFO', `Player ${deck.name} gestart: ${label(deck.file)}`);
-  api('POST', '/api/now-playing', { file_id: deck.file.id }).catch(() => {});
+  reportOnAir(deck.file.id);
   cueNext();
   savePlaylistSoon();
   render();
@@ -446,7 +501,7 @@ function finishDeck(deck, { advance }) {
     const next = decks.find((d) => d.state === 'playing');
     if (next) S.live = next;
     else if (advance && S.settings.auto && !(item && item.stopAfter) && nextQueued()) cueNext({ startWhenReady: true });
-    else api('POST', '/api/now-playing', { file_id: null }).catch(() => {});
+    else reportOnAir(null);
   }
   cueNext();
   savePlaylistSoon();
@@ -1455,13 +1510,21 @@ function bindSettings() {
   const dlg = $('settings');
   $('btn-settings').addEventListener('click', () => {
     renderSettings(); dlg.showModal();
-    api('GET', '/api/me/station-link').then(({ url }) => { $('set-nowlink').value = url; }).catch(() => {});
+    api('GET', '/api/me/station-link').then((info) => {
+      $('set-nowlink').value = info.url;
+      $('set-rdslink').value = info.now_playing_url;
+      const np = info.now_playing;
+      $('set-onair-check').textContent = `Deze server (${location.host}) toont nu voor ${S.me.email}: ${np ? `${np.artist ? `${np.artist} – ` : ''}${np.title}` : 'niets'}`
+        + (info.last_report_at ? ` · laatste melding ${new Date(info.last_report_at).toLocaleString('nl-NL')}` : ' · nog geen melding ontvangen');
+    }).catch(() => {});
   });
-  $('btn-copy-nowlink').addEventListener('click', async (e) => {
-    $('set-nowlink').select();
-    await navigator.clipboard.writeText($('set-nowlink').value).catch(() => {});
-    e.target.textContent = 'Gekopieerd'; setTimeout(() => (e.target.textContent = 'Kopieer'), 1500);
-  });
+  for (const [btn, field] of [['btn-copy-nowlink', 'set-nowlink'], ['btn-copy-rdslink', 'set-rdslink']]) {
+    $(btn).addEventListener('click', async (e) => {
+      $(field).select();
+      await navigator.clipboard.writeText($(field).value).catch(() => {});
+      e.target.textContent = 'Gekopieerd'; setTimeout(() => (e.target.textContent = 'Kopieer'), 1500);
+    });
+  }
   $('set-station').addEventListener('input', (e) => { S.settings.stationName = e.target.value; applyTheme(); saveSettingsSoon(); });
   $('set-crossfade').addEventListener('change', (e) => { S.settings.crossfade = Math.min(10, Math.max(0, Number(e.target.value) || 0)); saveSettingsSoon(); render(); });
   $('set-fadeout').addEventListener('change', (e) => { S.settings.fadeOut = Math.min(15, Math.max(0.5, Number(e.target.value) || 3)); saveSettingsSoon(); });
@@ -1661,7 +1724,7 @@ function setupReports() {
 
 async function boot() {
   setupUpdateButton();
-  try { S.me = (await api('GET', '/api/me')).user; } catch { location.href = '/'; return; }
+  try { S.me = (await api('GET', '/api/me')).user; } catch { notLoggedInAtStart(); return; }
   document.body.classList.toggle('is-admin', isAdminUser());
   const [{ settings }, { collections }] = await Promise.all([api('GET', '/api/me/settings'), api('GET', '/api/collections')]);
   S.settings = { ...DEFAULT_SETTINGS, ...settings };

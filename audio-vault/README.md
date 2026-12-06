@@ -348,6 +348,87 @@ automatisch toevoegen* (of `AUTO_IMPORT_MINUTES`, 0 = uit).
 - Nummers die je uit de map weghaalt, blijven in de database staan, zodat er
   nooit per ongeluk iets uit je uitzending verdwijnt.
 
+## Map importeren (eigenaar en beheerders)
+
+Voor grote partijen muziek (tienduizenden bestanden, tientallen GB) zonder slepen:
+
+1. Zet de muziek op de server-pc in de importmap: `C:\AudioOnAir\importmap`
+   (instelbaar met `IMPORT_PICK_DIR` in `.env`; in Docker is dat `/importmap`,
+   alleen-lezen). Eén submap per collectie, bijv. `importmap\Oldies`.
+2. Op de beheerpagina: **Map importeren** → vink een of meer mappen aan → *Importeren starten*.
+
+- Elke gekozen map wordt een collectie met dezelfde naam; bestaat die al, dan komt
+  de muziek erbij. Submappen worden meegenomen.
+- MP3, WAV, FLAC en alles wat de upload accepteert. Tags, FLAC-omzetting, volume en
+  genre net als bij uploaden. Foto's en andere bestanden worden overgeslagen.
+- Nummers die er al in staan (zelfde bestand) worden overgeslagen; beschadigde of
+  lege bestanden komen in de lijst *Mislukte bestanden* (met *opnieuw proberen*).
+- Het importeren loopt op de server: je kunt het scherm sluiten, pauzeren en
+  stoppen. Na een herstart gaat hij verder waar hij was.
+- Anders dan de muziekmap (`/import`, automatisch bijwerken) gebeurt er in de
+  importmap niets vanzelf: alleen wat je aanvinkt.
+
+## Mappen uploaden vanaf je eigen pc (alleen de eigenaar)
+
+Op **Map importeren** staat voor de eigenaar het vak *Mappen uploaden vanaf deze pc*:
+sleep een of meer mappen van je eigen computer erin (of klik en kies een map).
+Submappen gaan mee; elke hoofdmap wordt een collectie met dezelfde naam (een
+bestaande collectie wordt hergebruikt). Alleen audio wordt verstuurd; nummers die er
+al in staan worden vóór het versturen overgeslagen, dus stoppen en later dezelfde
+mappen opnieuw slepen gaat verder waar het was. Laat de pc en de app aan tot het
+klaar is. Ook in een collectie in de Bibliotheek mag de eigenaar een hele map slepen.
+
+## Dubbele nummers
+
+- Uploaden en importeren slaan een bestand over dat er al precies zo in staat
+  (vingerafdruk SHA-256 van het bestand). Bij uploaden zie je waar het al staat.
+- Voor bestanden van vóór 2.19.0 wordt de vingerafdruk op de achtergrond
+  berekend (dat kan bij een grote bibliotheek uren duren).
+- **Dubbele nummers** op de beheerpagina zoekt op twee manieren: *precies
+  hetzelfde bestand*, of *zelfde titel + artiest + lengte (±2 s)*. Je ziet eerst de
+  groepen; per groep kies je welk exemplaar blijft (voorstel: met eigen
+  cue-punten, verliesvrij of het grootste). Pas na bevestigen worden de extra
+  kopieën verwijderd, ook van de schijf. Playlists, jingleknoppen, uurklokken,
+  het nonstop-filter, favorieten, meldingen en de afspeelgeschiedenis gaan naar het exemplaar dat blijft.
+- **Alle dubbele verwijderen** ruimt alle groepen in één keer op. Eerst zie je hoeveel
+  kopieën en hoeveel GB; na bevestigen een samenvatting. Van elk nummer blijft de
+  beste versie: verliesvrij boven MP3, dan de hoogste bitrate, dan het grootste bestand, dan de meeste tags
+  (artiest, genre, echte titel), dan de oudste upload. Handmatige cue-punten van een
+  precies gelijke kopie gaan mee naar de versie die blijft.
+- **Automatisch opruimen** staat standaard **aan** (zelfde bestand én zelfde titel +
+  artiest + lengte): bij uploaden (een betere nieuwe versie vervangt de oude, een
+  slechtere wordt overgeslagen), na elke import, eenmalig kort na de update en daarna
+  elke nacht rond 4:00. Automatisch alleen **binnen dezelfde collectie**, zodat
+  klanten hun eigen collecties houden; tussen collecties ruim je met de hand op.
+  Uit te zetten (of op "alleen precies hetzelfde bestand") op het scherm Dubbele
+  nummers. Daar staat ook de samenvatting van de laatste ronde.
+- Verwijderde bestanden gaan eerst 30 dagen naar de **prullenbak** op de server
+  (`data/audio/prullenbak/<datum>`), daarna worden ze echt verwijderd.
+- Het **logboek** onderaan dat scherm toont elk verwijderd bestand (naam, pad,
+  collectie, grootte), welke versie bleef, wanneer en door wie of "na import".
+- Alleen eigenaar en beheerders zien deze schermen; voor klanten geven de API's 403.
+
+## Op meerdere plekken tegelijk ingelogd
+
+Eén account mag tegelijk ingelogd zijn in de studio, de Windows-app, de browser en op
+de telefoon; inloggen op de ene plek logt je nergens anders uit. Alleen een nieuw
+wachtwoord, blokkeren of **Overal uitloggen** (onder *Mijn station*) beëindigt de
+andere plekken. Een studio die zo wordt uitgelogd, laat een rode balk *Opnieuw
+inloggen* zien en *⚠ Station NIET bijgewerkt*; wat speelt, speelt door. De
+inlog-beveiliging telt alleen mislukte pogingen (20 per kwartier per adres), zodat
+een hele studio achter één router gewoon kan inloggen.
+
+## Mijn station (RDS / TurboMPX)
+
+Elk account heeft een eigen stationcode (nieuwe accounts meteen, oudere bij de
+eerste start van 2.19.0). Onder **Mijn station** op de beheerpagina en in de
+studio-instellingen staat de link voor RDS of je website,
+`https://<adres>/api/now-playing?station=<code>`, met een kopieerknop, plus wat de
+server op dat moment van jouw station weet. De studio meldt altijd aan het
+station van wie er is ingelogd. Lukt een melding niet (uitgelogd, server weg),
+dan staat er onderin de studio *⚠ Station NIET bijgewerkt* en probeert hij het elke
+15 seconden opnieuw.
+
 ## NONSTOP-knop (alles automatisch verder)
 
 Is het afspelen gestopt, of wil je de zender aan zichzelf overlaten? Druk op
