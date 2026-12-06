@@ -56,7 +56,7 @@ async function startServer({
     const s = app.listen(port, host, () => resolve(s));
     s.on('error', reject);
   });
-  log(`Audio Vault draait op http://${host && host !== '0.0.0.0' ? host : 'localhost'}:${server.address().port}`);
+  log(`Audio Vault draait op http://${host && host !== '0.0.0.0' && host !== '::' ? host : 'localhost'}:${server.address().port}`);
   return {
     app, pool, server, port: server.address().port,
     // Read the music folder now instead of waiting for the next round.

@@ -2,7 +2,7 @@
 // The first start asks for the music folder; the music is played from there and never
 // copied. Database and settings live in the data folder (default: in the user's
 // AppData). Updates come from the same updates page as the server version.
-const { app, BrowserWindow, Menu, dialog, ipcMain, net, powerSaveBlocker, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, net, powerSaveBlocker, shell } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -123,6 +123,40 @@ async function stopSolo() {
   await s.stop().catch(() => {});
 }
 
+// The addresses other computers (TurboMPX on the Orban pc) use to read what is playing:
+// IPv4 first, then IPv6 (local fd../fc.. addresses before internet ones). No link-local.
+function networkAddresses() {
+  const v4 = [], ula = [], v6 = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if (a.internal) continue;
+      if (a.family === 'IPv4' || a.family === 4) { if (!a.address.startsWith('169.254.')) v4.push(a.address); continue; }
+      const lower = a.address.toLowerCase();
+      if (lower.startsWith('fe80')) continue;
+      (/^f[cd]/.test(lower) ? ula : v6).push(`[${a.address}]`);
+    }
+  }
+  return [...v4, ...ula, ...v6];
+}
+
+function showRdsAddress() {
+  if (!solo) return;
+  const lan = Boolean(readConfig().lan);
+  const urls = lan ? networkAddresses().map((h) => `http://${h}:${solo.port}/api/now-playing`) : [];
+  const here = `http://127.0.0.1:${solo.port}/api/now-playing`;
+  const list = urls.length ? urls : [here];
+  const detail = lan
+    ? 'Vul in TurboMPX (tabblad RDS, Now playing) een van deze adressen in. Begin met het eerste. '
+      + 'Zit de andere pc achter een andere router (ander 192.168.x-netwerk), gebruik dan een adres met [ ] (IPv6).\n\n'
+      + list.map((u, i) => `${i + 1}.  ${u}`).join('\n')
+    : `Solo is nu alleen op deze pc bereikbaar. Draait TurboMPX op deze pc, gebruik dan:\n\n${here}\n\n`
+      + 'Draait TurboMPX op een andere pc? Zet dan bij Instellingen het vinkje "Ook bereikbaar voor andere computers in mijn netwerk" aan.';
+  const shown = list.slice(0, 4);
+  const buttons = [...shown.map((_, i) => (shown.length === 1 ? 'Kopiëren' : `Kopieer ${i + 1}`)), 'Sluiten'];
+  dialog.showMessageBox(win, { icon: ICON, title: 'Adres voor TurboMPX (RDS)', message: 'Wat er speelt, voor de RDS in TurboMPX', detail, buttons, cancelId: buttons.length - 1, noLink: true })
+    .then(({ response }) => { if (response < shown.length) clipboard.writeText(shown[response]); });
+}
+
 function buildMenu() {
   const go = (p) => () => { if (solo) win.loadURL(`${solo.url}${p}`); };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -131,6 +165,7 @@ function buildMenu() {
       { label: 'Uurklokken', accelerator: 'CmdOrCtrl+2', click: go('/klok.html') },
       { label: 'Bibliotheek en beheer', accelerator: 'CmdOrCtrl+3', click: go('/') },
       { label: 'Nu op de radio', accelerator: 'CmdOrCtrl+4', click: go('/nu.html') },
+      { label: 'Adres voor TurboMPX (RDS)…', click: showRdsAddress },
       { type: 'separator' },
       { label: 'Muziek nu inlezen', click: () => solo && solo.importNow().then(() => log('Muziekmap ingelezen')).catch((e) => log(e.message)) },
       { label: 'Muziekmap openen', click: () => { const d = readConfig().musicDir; if (d) shell.openPath(d); } },

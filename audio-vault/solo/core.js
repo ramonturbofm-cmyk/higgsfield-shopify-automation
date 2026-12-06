@@ -36,6 +36,14 @@ function freePort(wanted, host = '127.0.0.1') {
   return tryPort(wanted).then((p) => p || tryPort(0));
 }
 
+function canListen(host) {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.once('error', () => resolve(false));
+    s.listen(0, host, () => s.close(() => resolve(true)));
+  });
+}
+
 async function startSolo({
   dataDir, musicDir = '', serverDir = path.join(__dirname, '..'), port = 3000, lan = false,
   autoImportMinutes = 10, log = console.log, EmbeddedPostgres = null,
@@ -70,7 +78,10 @@ async function startSolo({
 
   // ---- server ----
   const { startServer } = require(path.join(serverDir, 'src', 'server.js'));
-  const host = lan ? '0.0.0.0' : '127.0.0.1';
+  // In the network: '::' listens on IPv4 and IPv6 together, so other computers can also
+  // reach Solo over IPv6 (e.g. when a second router separates the IPv4 networks).
+  // Without IPv6 on this pc, IPv4 only.
+  const host = !lan ? '127.0.0.1' : (await canListen('::')) ? '::' : '0.0.0.0';
   const webPort = await freePort(port, host);
   let server;
   try {
