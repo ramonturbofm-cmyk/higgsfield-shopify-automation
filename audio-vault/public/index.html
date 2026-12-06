@@ -630,7 +630,7 @@ async function renderImport(root) {
           try { await api('POST', '/api/import/jobs', { folders }); renderMain(); } catch (e) { err.textContent = e.message; }
         } }, 'Importeren starten')) : null, err);
   }
-  if (state.me.role === 'owner') root.append(folderUploadCard()); // only the owner
+  if (isAdmin()) root.append(folderUploadCard()); // owner and admins
   for (const job of data.jobs) root.append(importJobCard(job));
   if (active) state.poll = setInterval(async () => {
     if (state.tab !== 'import') { clearInterval(state.poll); return; }

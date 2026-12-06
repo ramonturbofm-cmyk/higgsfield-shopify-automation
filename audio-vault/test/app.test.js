@@ -1039,7 +1039,7 @@ test('the lowest-quality copy always goes: WAV 56 MB stays, MP3 6.3 MB goes; big
   assert.equal(pickBest([f(1, 'audio/mpeg', 6_300_000), f(2, 'audio/mpeg', 6_300_000, { artist: 'Cliff Carpenter' })]), 2); // same size: tags
 });
 
-test('folder upload helper: only the owner may check which files are already there', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+test('folder upload helper: only the owner and admins may check which files are already there', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
   const auth = require('../src/auth');
   const as = async (email) => {
     const { rows: [u] } = await pool.query('SELECT id, session_version FROM users WHERE email = $1', [email]);
@@ -1052,4 +1052,10 @@ test('folder upload helper: only the owner may check which files are already the
   assert.deepEqual(r.data.known, [f.content_hash]);
   const member = await as('gait@example.com');
   assert.equal((await member('POST', '/api/files/known', { hashes: [f.content_hash] })).status, 403);
+  // a second account of the station owner, made admin, may upload folders too
+  const { rows: [g] } = await pool.query("SELECT role FROM users WHERE email = 'gait@example.com'");
+  await pool.query("UPDATE users SET role = 'admin' WHERE email = 'gait@example.com'");
+  try {
+    assert.equal((await member('POST', '/api/files/known', { hashes: [f.content_hash] })).status, 200);
+  } finally { await pool.query('UPDATE users SET role = $1 WHERE email = $2', [g.role, 'gait@example.com']); }
 });

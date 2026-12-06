@@ -529,11 +529,11 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     }
   }));
 
-  // Which of these content hashes are already in the database (owner only: the folder
+  // Which of these content hashes are already in the database (owner and admins: the folder
   // upload on the "Map importeren" page). Lets a folder upload skip files before sending them,
   // so stopping and starting again costs nothing.
   app.post('/api/files/known', requireUser, wrap(async (req, res) => {
-    if (req.user.role !== 'owner') throw new HttpError(403, 'Alleen voor de eigenaar');
+    if (!lib.isAdmin(req.user)) throw new HttpError(403, 'Alleen voor beheerders');
     const hashes = (Array.isArray(req.body && req.body.hashes) ? req.body.hashes : [])
       .map(String).filter((x) => /^[0-9a-f]{64}$/.test(x)).slice(0, 500);
     if (!hashes.length) return res.json({ known: [] });
