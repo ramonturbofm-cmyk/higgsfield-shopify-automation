@@ -1,8 +1,8 @@
 {
   "name": "audio-onair-turbo",
   "productName": "Audio OnAir Turbo Database",
-  "version": "2.22.0",
-  "description": "Audio OnAir Turbo Database \u2014 radio playout studio",
+  "version": "2.23.0",
+  "description": "Audio OnAir Turbo Database — radio playout studio",
   "author": "Turbo FM",
   "license": "UNLICENSED",
   "private": true,
@@ -18,7 +18,7 @@
   "build": {
     "appId": "fm.turbo.audio-onair",
     "productName": "Audio OnAir Turbo Database",
-    "copyright": "\u00a9 2026 Turbo FM",
+    "copyright": "© 2026 Turbo FM",
     "artifactName": "Audio-OnAir-Turbo-Database-Setup-${version}.${ext}",
     "files": [
       "main.js",

@@ -29,7 +29,7 @@ function* walk(dir) {
  * next round (they may still be copying). `skip(file, mtimeMs)` can exclude files
  * that failed before. Resolves with { busy } when another import is running.
  */
-async function importFolder({ pool, filesDir, dir, perFolder = true, collection = 'Muziek', jobs = 2, minAgeMs = 0, log = console.log, skip = () => false, onFailed = () => {} }) {
+async function importFolder({ pool, filesDir, dir, perFolder = true, collection = 'Muziek', jobs = 2, minAgeMs = 0, log = console.log, skip = () => false, onFailed = () => {}, link = false }) {
   const lock = await pool.connect();
   try {
     const { rows: [{ ok }] } = await lock.query('SELECT pg_try_advisory_lock($1) AS ok', [IMPORT_LOCK]);
@@ -86,7 +86,7 @@ async function importFolder({ pool, filesDir, dir, perFolder = true, collection 
             try {
               row = await ingestFile({
                 pool, filesDir, source: file, move: false, originalName: path.basename(file),
-                collectionId: await collectionFor(file), userId: owner ? owner.id : null, sourcePath: file, contentHash,
+                collectionId: await collectionFor(file), userId: owner ? owner.id : null, sourcePath: file, contentHash, link,
               });
             } finally { inFlight.delete(contentHash); }
             added++;

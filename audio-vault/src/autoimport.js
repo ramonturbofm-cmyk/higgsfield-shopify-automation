@@ -7,7 +7,7 @@ const { importFolder } = require('./import');
 
 const MIN_AGE_MS = 2 * 60 * 1000;
 
-function startAutoImport({ pool, filesDir, statusFile, dir, minutes, perFolder = true, collection = 'Muziek', jobs = 2, afterRound = null }) {
+function startAutoImport({ pool, filesDir, statusFile, dir, minutes, perFolder = true, collection = 'Muziek', jobs = 2, afterRound = null, link = false }) {
   const status = { enabled: Boolean(minutes && dir), intervalMinutes: minutes || 0, addedTotal: 0 };
   const save = () => { try { fs.writeFileSync(statusFile, JSON.stringify(status, null, 2)); } catch { /* not important */ } };
   if (!status.enabled) { save(); return { stop() {} }; }
@@ -20,7 +20,7 @@ function startAutoImport({ pool, filesDir, statusFile, dir, minutes, perFolder =
     try {
       if (!fs.existsSync(dir) || !fs.readdirSync(dir).length) throw new Error('Muziekmap is leeg of niet bereikbaar');
       const r = await importFolder({
-        pool, filesDir, dir, perFolder, collection, jobs, minAgeMs: MIN_AGE_MS,
+        pool, filesDir, dir, perFolder, collection, jobs, minAgeMs: MIN_AGE_MS, link,
         skip: (file, mtime) => failed.get(file) === mtime,
         onFailed: (file, mtime) => failed.set(file, mtime),
         log: (line) => { if (!/ 0 nieuw\b|Klaar: 0 geïmporteerd, 0 mislukt/.test(line)) console.log(`[automatisch bijwerken] ${line}`); },

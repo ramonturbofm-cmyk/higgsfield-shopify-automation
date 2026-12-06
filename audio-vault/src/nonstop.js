@@ -49,10 +49,10 @@ function startGenreWorker({ pool, filesDir, batch = 200, idleMs = 5 * 60 * 1000,
     if (stopped) return;
     let worked = 0;
     try {
-      const { rows } = await pool.query('SELECT id, storage_key, source_path FROM audio_files WHERE genre IS NULL ORDER BY id DESC LIMIT $1', [batch]);
+      const { rows } = await pool.query('SELECT id, storage_key, source_path, link_path FROM audio_files WHERE genre IS NULL ORDER BY id DESC LIMIT $1', [batch]);
       for (const row of rows) {
         if (stopped) return;
-        await pool.query('UPDATE audio_files SET genre = $1 WHERE id = $2', [await readGenre(path.join(filesDir, row.storage_key), row.source_path), row.id]);
+        await pool.query('UPDATE audio_files SET genre = $1 WHERE id = $2', [await readGenre(row.link_path || path.join(filesDir, row.storage_key), row.source_path), row.id]);
         worked++;
       }
     } catch (err) {

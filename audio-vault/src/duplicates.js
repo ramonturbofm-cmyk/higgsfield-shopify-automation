@@ -13,7 +13,7 @@ const DURATION_SLACK = 2;
 const norm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
 const NORM_SQL = (col) => `btrim(regexp_replace(lower(${col}), '\\s+', ' ', 'g'))`;
 
-const COLUMNS = `f.id, f.collection_id, f.title, f.artist, f.genre, f.original_name, f.storage_key, f.mime_type, f.size_bytes,
+const COLUMNS = `f.id, f.collection_id, f.title, f.artist, f.genre, f.original_name, f.storage_key, f.link_path, f.mime_type, f.size_bytes,
   f.duration_seconds, f.content_hash, f.cues_manual, f.intro_end, f.created_at, c.name AS collection_name`;
 const LOSSLESS = /flac|wav|aiff/;
 const kbps = (f) => (f.duration_seconds > 0 ? (Number(f.size_bytes) * 8) / Number(f.duration_seconds) / 1000 : 0);
@@ -215,6 +215,7 @@ const trashDir = (filesDir) => path.join(path.dirname(filesDir), 'prullenbak');
 function deleteStoredFiles(filesDir, files, transcoder) {
   const day = path.join(trashDir(filesDir), new Date().toISOString().slice(0, 10));
   for (const f of files) {
+    if (f.link_path) { if (transcoder) transcoder.forget(f); continue; } // a linked original is never moved or deleted
     try {
       fs.mkdirSync(day, { recursive: true });
       fs.renameSync(path.join(filesDir, f.storage_key), path.join(day, f.storage_key));

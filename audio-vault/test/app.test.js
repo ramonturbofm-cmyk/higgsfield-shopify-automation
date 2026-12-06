@@ -1080,3 +1080,30 @@ test('indelen: tracks move to another (or a new) collection, only with upload ri
   // put them back where they were
   for (const t of tracks) await owner('PUT', '/api/files/move', { ids: [t.id], collection_id: t.collection_id });
 });
+
+test('muziek laten staan: tracks play from their own file, nothing is copied, originals are never deleted', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const { importFolder } = require('../src/import');
+  const auth = require('../src/auth');
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'eigen-muziek-'));
+  fs.mkdirSync(path.join(src, 'Laten staan'));
+  const one = path.join(src, 'Laten staan', 'Eerste.wav'), two = path.join(src, 'Laten staan', 'Tweede.wav');
+  fs.writeFileSync(one, wav()); const b = wav(); b.writeInt16LE(1000, 44); fs.writeFileSync(two, b);
+  const filesDir = path.join(storageDir, 'files');
+  const before = fs.existsSync(filesDir) ? fs.readdirSync(filesDir).length : 0;
+  const r = await importFolder({ pool, filesDir, dir: src, perFolder: true, jobs: 1, log: () => {}, link: true });
+  assert.equal(r.added, 2);
+  assert.equal(fs.existsSync(filesDir) ? fs.readdirSync(filesDir).length : 0, before, 'no copy in storage');
+  const { rows } = await pool.query("SELECT f.* FROM audio_files f JOIN collections c ON c.id = f.collection_id WHERE c.name = 'Laten staan' ORDER BY f.title");
+  assert.deepEqual(rows.map((x) => x.link_path), [one, two]);
+  assert.equal(rows[0].mime_type, 'audio/wav'); // played as it is, not converted
+  const { rows: [o] } = await pool.query("SELECT id, session_version FROM users WHERE role = 'owner'");
+  const owner = client(`${auth.SESSION_COOKIE}=${auth.signSession('test-secret', o.id, o.session_version)}`);
+  const res = await fetch(`${base}/api/files/${rows[0].id}/stream`, { headers: { cookie: `${auth.SESSION_COOKIE}=${auth.signSession('test-secret', o.id, o.session_version)}` } });
+  assert.equal(res.status, 200);
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(fs.readFileSync(one)), 'streams the original file');
+  // importing again adds nothing; deleting in Audio OnAir leaves the original on disk
+  assert.equal((await importFolder({ pool, filesDir, dir: src, perFolder: true, jobs: 1, log: () => {}, link: true })).added, 0);
+  assert.equal((await owner('DELETE', `/api/files/${rows[0].id}`)).status, 200);
+  assert.ok(fs.existsSync(one), 'original still there');
+  fs.rmSync(src, { recursive: true, force: true });
+});

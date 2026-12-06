@@ -30,11 +30,11 @@ function startLoudnessWorker({ pool, filesDir, batch = 10, idleMs = 60 * 1000, l
     let worked = 0;
     try {
       if (await hasFfmpeg()) {
-        const { rows } = await pool.query('SELECT id, storage_key FROM audio_files WHERE NOT loudness_checked ORDER BY id DESC LIMIT $1', [batch]);
+        const { rows } = await pool.query('SELECT id, storage_key, link_path FROM audio_files WHERE NOT loudness_checked ORDER BY id DESC LIMIT $1', [batch]);
         for (const row of rows) {
           if (stopped) return;
           let m = { lufs: null, peak: null };
-          try { m = await measure(path.join(filesDir, row.storage_key)); } catch (err) { log(`Volume meten mislukt (${row.storage_key}): ${err.message}`); }
+          try { m = await measure(row.link_path || path.join(filesDir, row.storage_key)); } catch (err) { log(`Volume meten mislukt (${row.storage_key}): ${err.message}`); }
           await pool.query('UPDATE audio_files SET loudness_lufs = $1, true_peak_db = $2, loudness_checked = TRUE WHERE id = $3', [m.lufs, m.peak, row.id]);
           worked++;
         }

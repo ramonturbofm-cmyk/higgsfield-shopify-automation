@@ -677,7 +677,7 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
   app.delete('/api/files/:id', requireUser, wrap(async (req, res) => {
     const file = await editableFile(req);
     await pool.query('DELETE FROM audio_files WHERE id = $1', [file.id]);
-    fs.rm(path.join(filesDir, file.storage_key), { force: true }, () => {});
+    if (!file.link_path) fs.rm(path.join(filesDir, file.storage_key), { force: true }, () => {}); // never delete a linked original
     transcoder.forget(file);
     res.json({ ok: true });
   }));
@@ -685,7 +685,7 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
   function sendAudio(req, res, file, { download } = {}) {
     res.type(file.mime_type);
     if (download) res.attachment(lib.fileName(file));
-    res.sendFile(path.join(filesDir, file.storage_key), (err) => {
+    res.sendFile(lib.filePath(filesDir, file), (err) => {
       if (err && !res.headersSent) res.status(err.status || 500).end();
     });
   }
@@ -723,7 +723,7 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     let details = detailsCache.get(file.storage_key);
     if (!details) {
       let meta = null;
-      try { meta = await mm.parseFile(path.join(filesDir, file.storage_key), { duration: false, skipCovers: true }); } catch { /* unreadable: no extra details */ }
+      try { meta = await mm.parseFile(lib.filePath(filesDir, file), { duration: false, skipCovers: true }); } catch { /* unreadable: no extra details */ }
       const fmt = (meta && meta.format) || {};
       const common = (meta && meta.common) || {};
       const val = (v) => (v === undefined || v === null || v === '' ? null : v);

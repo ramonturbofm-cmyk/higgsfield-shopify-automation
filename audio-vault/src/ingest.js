@@ -135,10 +135,27 @@ async function storeAudio({ filesDir, source, move, originalName, strict = false
   return { target, storedExt, meta };
 }
 
-async function ingestFile({ pool, filesDir, source, move, originalName, collectionId, userId, overrides = {}, sourcePath = null, contentHash = null, strict = false }) {
+// link: "muziek laten staan" - no copy and no conversion: the track plays straight from
+// `source`, which must then be an absolute path that stays where it is.
+async function linkAudio({ source, originalName, strict }) {
+  const ext = path.extname(originalName).toLowerCase();
+  if (!AUDIO_TYPES[ext]) throw Object.assign(new Error(`Geen ondersteund audioformaat: ${originalName}`), { status: 400 });
+  let meta = {}; let readable = true;
+  try { meta = await mm.parseFile(source, { duration: true, skipCovers: true }); } catch { readable = false; }
+  if (strict) {
+    if (!fs.statSync(source).size) throw new Error('Leeg bestand (0 bytes)');
+    if (!readable || !(meta.format && meta.format.duration > 0)) throw new Error('Beschadigd of geen leesbare audio');
+  }
+  // storage_key stays unique and keeps the extension (file names, MP3 cache); nothing is stored there.
+  return { target: path.resolve(source), storedExt: ext, meta, key: `link-${crypto.randomUUID()}${ext}` };
+}
+
+async function ingestFile({ pool, filesDir, source, move, originalName, collectionId, userId, overrides = {}, sourcePath = null, contentHash = null, strict = false, link = false }) {
+  if (link && move) throw new Error('Een gekoppeld bestand kan niet worden verplaatst');
   // Hash of the file as it came in (before any conversion), for duplicate checks.
   const hash = contentHash || await hashFile(source);
-  const { target, storedExt, meta } = await storeAudio({ filesDir, source, move, originalName, strict });
+  const stored = link ? await linkAudio({ source, originalName, strict }) : await storeAudio({ filesDir, source, move, originalName, strict });
+  const { target, storedExt, meta } = stored;
   const ext = path.extname(originalName).toLowerCase();
   const common = meta.common || {};
   const title = String(overrides.title || common.title || path.basename(originalName, ext)).trim().slice(0, 300);
@@ -148,13 +165,13 @@ async function ingestFile({ pool, filesDir, source, move, originalName, collecti
   try {
     const { rows } = await pool.query(
       `INSERT INTO audio_files (collection_id, title, artist, original_name, storage_key, mime_type, size_bytes,
-                                duration_seconds, tags, uploaded_by, source_path, genre, content_hash)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
-      [collectionId, title, artist, originalName, path.basename(target), AUDIO_TYPES[storedExt], fs.statSync(target).size,
-        meta.format && meta.format.duration ? meta.format.duration : null, tags, userId, sourcePath, genre, hash]);
+                                duration_seconds, tags, uploaded_by, source_path, genre, content_hash, link_path)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+      [collectionId, title, artist, originalName, link ? stored.key : path.basename(target), AUDIO_TYPES[storedExt], fs.statSync(target).size,
+        meta.format && meta.format.duration ? meta.format.duration : null, tags, userId, sourcePath, genre, hash, link ? target : null]);
     return rows[0];
   } catch (err) {
-    fs.rmSync(target, { force: true });
+    if (!link) fs.rmSync(target, { force: true });
     throw err;
   }
 }
@@ -168,12 +185,12 @@ async function replaceAudio({ pool, filesDir, file, source, move, originalName }
   try {
     const { rows } = await pool.query(
       `UPDATE audio_files SET storage_key = $1, mime_type = $2, size_bytes = $3, duration_seconds = $4, original_name = $5,
-              content_hash = $7, hash_failed = FALSE,
+              content_hash = $7, hash_failed = FALSE, link_path = NULL,
               cue_in = NULL, mix_out = NULL, cue_out = NULL, cues_manual = FALSE, intro_end = NULL, loudness_lufs = NULL, true_peak_db = NULL,
               loudness_checked = FALSE, genre = NULL WHERE id = $6 RETURNING *`,
       [path.basename(target), AUDIO_TYPES[storedExt], fs.statSync(target).size,
         meta.format && meta.format.duration ? meta.format.duration : null, originalName, file.id, hash]);
-    fs.rmSync(path.join(filesDir, file.storage_key), { force: true });
+    if (!file.link_path) fs.rmSync(path.join(filesDir, file.storage_key), { force: true }); // a linked original stays
     return rows[0];
   } catch (err) {
     fs.rmSync(target, { force: true });
@@ -192,11 +209,12 @@ function startHashWorker({ pool, filesDir, batch = 50, idleMs = 5 * 60 * 1000, l
     let worked = 0;
     try {
       const { rows } = await pool.query(
-        'SELECT id, storage_key, original_name, source_path FROM audio_files WHERE content_hash IS NULL AND NOT hash_failed ORDER BY id LIMIT $1', [batch]);
+        'SELECT id, storage_key, original_name, source_path, link_path FROM audio_files WHERE content_hash IS NULL AND NOT hash_failed ORDER BY id LIMIT $1', [batch]);
       for (const row of rows) {
         if (stopped) return;
         const converted = path.extname(row.storage_key).toLowerCase() !== path.extname(row.original_name).toLowerCase();
-        const candidates = converted && row.source_path ? [row.source_path, path.join(filesDir, row.storage_key)] : [path.join(filesDir, row.storage_key)];
+        const candidates = row.link_path ? [row.link_path]
+          : converted && row.source_path ? [row.source_path, path.join(filesDir, row.storage_key)] : [path.join(filesDir, row.storage_key)];
         let hash = null;
         for (const f of candidates) {
           try { hash = await hashFile(f); break; } catch { /* try the next one */ }

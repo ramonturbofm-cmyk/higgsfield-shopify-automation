@@ -245,3 +245,8 @@ CREATE TABLE IF NOT EXISTS dedupe_log (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS dedupe_log_created_idx ON dedupe_log (created_at DESC, id DESC);
+
+-- "Muziek laten staan" (Audio OnAir Solo, or LINK_MUSIC=true): the track is played straight
+-- from its own file (e.g. D:\Muziek or a NAS share) instead of a copy under storage/files.
+-- Such a file is never moved or deleted by Audio OnAir.
+ALTER TABLE audio_files ADD COLUMN IF NOT EXISTS link_path TEXT;

@@ -3,7 +3,7 @@
 const express = require('express');
 const path = require('path');
 const { sha256 } = require('./auth');
-const { isActive, canDownload, listCollections, collectionAccess, readableFile, fileName, fileIdFromName, logAccess } = require('./library');
+const { isActive, canDownload, listCollections, collectionAccess, readableFile, fileName, fileIdFromName, logAccess, filePath } = require('./library');
 
 const esc = (s) => String(s).replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]));
 const href = (...segments) => '/dav/' + segments.map(encodeURIComponent).join('/');
@@ -80,7 +80,7 @@ function createDavRouter({ pool, filesDir }) {
         logAccess(pool, req.user.id, file.id, 'webdav', req.headers['user-agent']);
       }
       res.type(file.mime_type);
-      return res.sendFile(path.join(filesDir, file.storage_key));
+      return res.sendFile(filePath(filesDir, file));
     } catch (err) {
       next(err);
     }
