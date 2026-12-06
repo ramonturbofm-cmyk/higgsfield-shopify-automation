@@ -1,7 +1,7 @@
 {
   "name": "audio-onair-turbo-solo",
   "productName": "Audio OnAir Turbo Solo",
-  "version": "2.23.2",
+  "version": "2.24.0",
   "description": "Audio OnAir Turbo Solo - studio and database in one program, no Docker",
   "author": "Turbo FM",
   "license": "UNLICENSED",

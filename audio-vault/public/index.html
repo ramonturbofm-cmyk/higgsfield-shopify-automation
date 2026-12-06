@@ -241,6 +241,15 @@ async function renderLibrary(root) {
         const r = await moveToCollection([...state.sel], selected.id);
         if (r) { state.sel.clear(); renderMain(); }
       } }, '📁 Verplaats naar collectie…'),
+      selected.can_upload ? h('button', { class: 'btn small danger', onclick: async () => {
+        const n = state.sel.size;
+        if (!confirm(`${n} ${n === 1 ? 'nummer' : 'nummers'} uit de database verwijderen?\n\nMuziek uit de muziekmap blijft op de schijf staan, maar komt niet vanzelf terug in de database.`)) return;
+        try {
+          const { deleted } = await api('POST', '/api/files/delete', { ids: [...state.sel] });
+          state.sel.clear(); renderMain();
+          alert(`${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd.`);
+        } catch (e) { alert(e.message); }
+      } }, '🗑 Verwijderen') : null,
       h('button', { class: 'btn small', onclick: () => { state.sel.clear(); loadFiles(); } }, 'Selectie opheffen'));
   };
   search.addEventListener('input', () => { state.q = search.value; clearTimeout(search.t); search.t = setTimeout(loadFiles, 250); });
@@ -255,7 +264,7 @@ async function renderLibrary(root) {
     renderSel();
     if (!files.length) { tableHolder.replaceChildren(h('p', { class: 'muted' }, state.q ? 'Niets gevonden.' : 'Nog geen bestanden in deze collectie.')); return; }
     const pick = selected.can_upload;
-    const tick = (f) => h('input', { type: 'checkbox', checked: state.sel.has(f.id), title: 'Selecteren om te verplaatsen', style: 'width:auto',
+    const tick = (f) => h('input', { type: 'checkbox', checked: state.sel.has(f.id), title: 'Selecteren (verplaatsen of verwijderen)', style: 'width:auto',
       onchange: (e) => { if (e.target.checked) state.sel.add(f.id); else state.sel.delete(f.id); renderSel(); allBox.checked = files.every((x) => state.sel.has(x.id)); } });
     const allBox = h('input', { type: 'checkbox', title: 'Alles in deze lijst selecteren', style: 'width:auto', checked: files.every((x) => state.sel.has(x.id)),
       onchange: (e) => { for (const f of files) { if (e.target.checked) state.sel.add(f.id); else state.sel.delete(f.id); } loadFiles(); } });

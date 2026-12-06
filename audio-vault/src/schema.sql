@@ -250,3 +250,11 @@ CREATE INDEX IF NOT EXISTS dedupe_log_created_idx ON dedupe_log (created_at DESC
 -- from its own file (e.g. D:\Muziek or a NAS share) instead of a copy under storage/files.
 -- Such a file is never moved or deleted by Audio OnAir.
 ALTER TABLE audio_files ADD COLUMN IF NOT EXISTS link_path TEXT;
+
+-- Tracks removed from the library that came from the music folder (import/auto-import):
+-- the import skips them, so they do not come back while the file is still in the folder.
+-- Put the file back (copy it again, so it is newer) and it is imported again.
+CREATE TABLE IF NOT EXISTS import_removed (
+  source_path TEXT PRIMARY KEY,
+  removed_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

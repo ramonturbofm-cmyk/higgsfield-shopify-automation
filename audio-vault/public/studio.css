@@ -163,6 +163,7 @@ button { font: inherit; color: inherit; }
 .menu.ctx button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 8px; border-radius: 5px; cursor: pointer; font-size: 13px; }
 .menu.ctx button:hover { background: var(--panel2); }
 .menu.ctx button.live { color: var(--accent); font-weight: 700; }
+.menu.ctx button.danger { color: #ff6b6b; }
 input, select {
   background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 7px 9px; font: inherit; width: 100%;
 }

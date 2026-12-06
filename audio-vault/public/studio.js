@@ -1239,6 +1239,7 @@ function fileMenu(e, f, { playlist = false } = {}) {
       item(`⇥  Naadloos aansluiten aan (${ids.length} nummers)`, () => { setSegue(ids, true); clearSelection(); }),
       item('⇥  Naadloos aansluiten uit', () => { setSegue(ids, false); clearSelection(); }),
       ...(canMoveTo().length ? [item(`📁  Verplaats naar collectie… (${ids.length})`, () => moveTracks(ids))] : []),
+      ...(canDelete(ids) ? [item(`🗑  Verwijderen uit database (${ids.length})`, () => deleteTracks(ids), 'danger')] : []),
       item('✕  Selectie opheffen', clearSelection));
   } else if (playlist) menu.replaceChildren(
     h('div', { class: 'ctx-title' }, label(f)),
@@ -1255,6 +1256,7 @@ function fileMenu(e, f, { playlist = false } = {}) {
     item(isFav(f.id) ? '☆  Uit favorieten' : '★  Favoriet', () => setFav([f.id], !isFav(f.id))),
     ...(isAdminUser() ? [item('✂  Mix bewerken…', () => openMixEditor(f.id))] : []),
     ...(canMoveTo().length ? [item('📁  Verplaats naar collectie…', () => moveTracks([f.id]))] : []),
+    ...(canDelete([f.id]) ? [item('🗑  Verwijderen uit database', () => deleteTracks([f.id]), 'danger')] : []),
     item('⚑  Probleem melden…', () => openReport(f.id)),
     ...nonstopMenuItems(f, item));
   menu.style.left = `${Math.min(e.clientX, innerWidth - 240)}px`;
@@ -2033,6 +2035,26 @@ async function moveTracks(ids) {
     clearSelection();
     searchLibrary();
   } catch (e) { status(`Verplaatsen lukt niet: ${e.message}`); }
+}
+
+// Remove tracks from the database (whoever may upload in their collection). A track that
+// is on a player right now stays. Music from the music folder does not come back by itself.
+const canDelete = (ids) => ids.every((id) => { const f = S.files.get(id); const c = f && S.collections.find((x) => x.id === f.collection_id); return c && c.can_upload; });
+async function deleteTracks(ids) {
+  const onAir = new Set(decks.filter((d) => d.file).map((d) => d.file.id));
+  const todo = ids.filter((id) => !onAir.has(id));
+  if (!todo.length) { status('Dit nummer staat in een player; stop het eerst.'); return; }
+  const first = S.files.get(todo[0]);
+  const what = todo.length === 1 ? `"${first ? label(first) : 'dit nummer'}"` : `${todo.length} nummers`;
+  if (!confirm(`${what} uit de database verwijderen?\n\nUit de playlist, jingle-knoppen en uurklokken gaan ze ook. Muziek uit je muziekmap blijft op de schijf staan, maar komt niet vanzelf terug in de database.`)) return;
+  try {
+    const { deleted } = await api('POST', '/api/files/delete', { ids: todo });
+    for (const id of todo) S.files.delete(id);
+    logEvent('INFO', `${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd uit de database`);
+    status(`🗑 ${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd${todo.length < ids.length ? ' (wat in een player staat bleef)' : ''}`);
+    clearSelection();
+    searchLibrary();
+  } catch (e) { status(`Verwijderen lukt niet: ${e.message}`); }
 }
 
 // ---------- mix editor (admins): begin, mix point and end by hand ----------

@@ -674,12 +674,42 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     res.json({ ok: true });
   }));
 
+  // Removes tracks from the library. A copy under storage/files goes too; a linked original
+  // ("muziek laten staan") is never touched. Tracks from the music folder are remembered,
+  // so the next import round does not add them again.
+  async function removeFiles(files) {
+    if (!files.length) return 0;
+    const paths = files.map((f) => f.source_path).filter(Boolean);
+    if (paths.length) {
+      await pool.query(
+        `INSERT INTO import_removed (source_path) SELECT unnest($1::text[])
+         ON CONFLICT (source_path) DO UPDATE SET removed_at = now()`, [paths]);
+    }
+    const { rowCount } = await pool.query('DELETE FROM audio_files WHERE id = ANY($1)', [files.map((f) => f.id)]);
+    for (const file of files) {
+      if (!file.link_path) fs.rm(path.join(filesDir, file.storage_key), { force: true }, () => {});
+      transcoder.forget(file);
+    }
+    return rowCount;
+  }
+
   app.delete('/api/files/:id', requireUser, wrap(async (req, res) => {
     const file = await editableFile(req);
-    await pool.query('DELETE FROM audio_files WHERE id = $1', [file.id]);
-    if (!file.link_path) fs.rm(path.join(filesDir, file.storage_key), { force: true }, () => {}); // never delete a linked original
-    transcoder.forget(file);
+    await removeFiles([file]);
     res.json({ ok: true });
+  }));
+
+  // Several at once (ticked in the library, or selected in the studio).
+  app.post('/api/files/delete', requireUser, wrap(async (req, res) => {
+    const ids = (Array.isArray(req.body && req.body.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger).slice(0, 5000);
+    if (!ids.length) throw new HttpError(400, 'Geen nummers opgegeven');
+    const { rows: files } = await pool.query('SELECT * FROM audio_files WHERE id = ANY($1)', [ids]);
+    const allowed = new Map();
+    for (const f of files) {
+      if (!allowed.has(f.collection_id)) allowed.set(f.collection_id, (await lib.collectionAccess(pool, req.user, f.collection_id)).upload);
+      if (!allowed.get(f.collection_id)) throw new HttpError(403, 'Je mag deze nummers niet verwijderen');
+    }
+    res.json({ deleted: await removeFiles(files) });
   }));
 
   function sendAudio(req, res, file, { download } = {}) {

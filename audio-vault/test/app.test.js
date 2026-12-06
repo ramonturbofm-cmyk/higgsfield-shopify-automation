@@ -1105,5 +1105,16 @@ test('muziek laten staan: tracks play from their own file, nothing is copied, or
   assert.equal((await importFolder({ pool, filesDir, dir: src, perFolder: true, jobs: 1, log: () => {}, link: true })).added, 0);
   assert.equal((await owner('DELETE', `/api/files/${rows[0].id}`)).status, 200);
   assert.ok(fs.existsSync(one), 'original still there');
+  // removed on purpose: the next import round does not bring it back
+  assert.equal((await importFolder({ pool, filesDir, dir: src, perFolder: true, jobs: 1, log: () => {}, link: true })).added, 0);
+  // several at once; the second one too stays away
+  assert.equal((await owner('POST', '/api/files/delete', { ids: [rows[1].id] })).status, 200);
+  assert.ok(fs.existsSync(two), 'original still there');
+  assert.equal((await importFolder({ pool, filesDir, dir: src, perFolder: true, jobs: 1, log: () => {}, link: true })).added, 0);
+  // put back (copied again, so newer): imported again
+  await pool.query("UPDATE import_removed SET removed_at = now() - interval '1 hour' WHERE source_path = $1", [one]);
+  const later = new Date(Date.now() - 60000);
+  fs.utimesSync(one, later, later);
+  assert.equal((await importFolder({ pool, filesDir, dir: src, perFolder: true, jobs: 1, log: () => {}, link: true })).added, 1);
   fs.rmSync(src, { recursive: true, force: true });
 });

@@ -53,6 +53,9 @@ async function importFolder({ pool, filesDir, dir, perFolder = true, collection 
       const files = [...walk(root)];
       const { rows: known } = await pool.query('SELECT source_path FROM audio_files WHERE source_path IS NOT NULL');
       const done = new Set(known.map((r) => r.source_path));
+      // Removed from the library on purpose: skip, unless the file was put back afterwards.
+      const { rows: removedRows } = await pool.query('SELECT source_path, removed_at FROM import_removed');
+      const removed = new Map(removedRows.map((r) => [r.source_path, new Date(r.removed_at).getTime()]));
       const now = Date.now();
       let waiting = 0;
       const todo = [];
@@ -60,6 +63,7 @@ async function importFolder({ pool, filesDir, dir, perFolder = true, collection 
         if (done.has(file)) continue;
         let st;
         try { st = fs.statSync(file); } catch { continue; } // removed in the meantime
+        if (removed.has(file) && st.mtimeMs <= removed.get(file)) continue;
         if (now - st.mtimeMs < minAgeMs) { waiting++; continue; } // still being copied?
         if (skip(file, st.mtimeMs)) continue;
         todo.push({ file, mtimeMs: st.mtimeMs });
