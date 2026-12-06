@@ -463,6 +463,20 @@ je een heel album tegelijk selecteren.
 - Aanzetten mag de beheerder, of iemand met uploadrechten op die collectie. Het
   geldt voor iedereen die het nummer draait.
 
+## Indelen: nummers naar een andere collectie
+
+Na het uploaden van een complete map kun je de nummers zelf indelen:
+
+- **Beheerpagina** → collectie openen → vakjes aanvinken (of het vakje bovenaan voor
+  alles in de lijst, bijv. na zoeken op een artiest) → **📁 Verplaats naar collectie…**
+- **Bewerk** bij een nummer: keuzelijst **Collectie**.
+- **Studio**: rechtsklik op een nummer, of op meerdere geselecteerde nummers
+  (Ctrl/Shift+klik) → **📁 Verplaats naar collectie…**
+
+Kies **+ Nieuwe collectie…** om meteen een nieuwe collectie (map) aan te maken.
+Playlists, uurklokken, jingle-knoppen en favorieten blijven werken. Je hebt
+uploadrechten nodig op de collectie waar het nummer staat en op de nieuwe collectie.
+
 ## Mix bewerken (alleen beheerders)
 
 Klik met rechts op een nummer in de database of de playlist → **✂ Mix bewerken…**

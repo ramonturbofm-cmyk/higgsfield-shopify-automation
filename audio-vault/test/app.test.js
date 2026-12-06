@@ -1059,3 +1059,24 @@ test('folder upload helper: only the owner and admins may check which files are 
     assert.equal((await member('POST', '/api/files/known', { hashes: [f.content_hash] })).status, 200);
   } finally { await pool.query('UPDATE users SET role = $1 WHERE email = $2', [g.role, 'gait@example.com']); }
 });
+
+test('indelen: tracks move to another (or a new) collection, only with upload rights on both', { skip: !DB && 'TEST_DATABASE_URL not set' }, async () => {
+  const auth = require('../src/auth');
+  const as = async (email) => {
+    const { rows: [u] } = await pool.query('SELECT id, session_version FROM users WHERE email = $1', [email]);
+    return client(`${auth.SESSION_COOKIE}=${auth.signSession('test-secret', u.id, u.session_version)}`);
+  };
+  const owner = await as('owner@example.com');
+  const { rows: tracks } = await pool.query('SELECT id, collection_id FROM audio_files ORDER BY id LIMIT 2');
+  const target = (await owner('POST', '/api/collections', { name: 'Ingedeeld' })).data.collection;
+  const moved = await owner('PUT', '/api/files/move', { ids: tracks.map((t) => t.id), collection_id: target.id });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.data.moved, tracks.length);
+  const { rows: after } = await pool.query('SELECT DISTINCT collection_id FROM audio_files WHERE id = ANY($1)', [tracks.map((t) => t.id)]);
+  assert.deepEqual(after.map((r) => r.collection_id), [target.id]);
+  assert.equal((await owner('PUT', '/api/files/move', { ids: [], collection_id: target.id })).status, 400);
+  const member = await as('gait@example.com');
+  assert.equal((await member('PUT', '/api/files/move', { ids: [tracks[0].id], collection_id: tracks[0].collection_id })).status, 403);
+  // put them back where they were
+  for (const t of tracks) await owner('PUT', '/api/files/move', { ids: [t.id], collection_id: t.collection_id });
+});

@@ -17,11 +17,15 @@
         const label = document.createElement('label');
         label.textContent = f.label;
         label.style.cssText = 'display:block;font-size:12px;color:var(--muted,#999);margin:10px 0 4px';
-        const input = document.createElement('input');
-        input.type = 'text';
+        // { type: 'select', options: [[value, text], ...] } gives a drop-down list
+        const input = document.createElement(f.type === 'select' ? 'select' : 'input');
+        if (f.type === 'select') {
+          for (const [value, text] of f.options || []) { const o = document.createElement('option'); o.value = value; o.textContent = text; input.append(o); }
+        } else input.type = 'text';
         input.name = f.name;
         input.value = f.value ?? '';
         if (f.placeholder) input.placeholder = f.placeholder;
+        if (f.showIf) { label.dataset.showIf = f.showIf; input.dataset.showIf = f.showIf; }
         input.style.cssText = 'width:100%;box-sizing:border-box;background:rgba(127,127,127,.12);color:inherit;border:1px solid var(--line,#333);border-radius:6px;padding:8px;font:inherit';
         form.append(label, input);
         return input;
@@ -44,9 +48,18 @@
         resolve(result);
       });
       // Enter in a field confirms.
-      form.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); dlg.close('ok'); } });
+      form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName !== 'SELECT') { e.preventDefault(); dlg.close('ok'); } });
+      // A field with showIf: "name=value" is only shown while that other field has that value.
+      const toggle = () => {
+        for (const el of form.querySelectorAll('[data-show-if]')) {
+          const [n, v] = el.dataset.showIf.split('=');
+          const other = inputs.find((i) => i.name === n);
+          el.style.display = other && other.value === v ? '' : 'none';
+        }
+      };
+      form.addEventListener('change', toggle); toggle();
       dlg.showModal();
-      if (inputs[0]) { inputs[0].focus(); inputs[0].select(); }
+      if (inputs[0]) { inputs[0].focus(); if (typeof inputs[0].select === 'function' && inputs[0].tagName === 'INPUT') inputs[0].select(); }
     });
   }
   async function askText(label, value = '', options) {

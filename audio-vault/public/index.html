@@ -219,6 +219,7 @@ async function renderLibrary(root) {
       try { await api('DELETE', `/api/collections/${selected.id}`); state.selected = null; renderMain(); } catch (e) { alert(e.message); }
     } }, 'Verwijderen') : null);
 
+  if (state.selColl !== selected.id) { state.sel = new Set(); state.selColl = selected.id; }
   const card = h('div', { class: 'card' }, head);
   if (isAdmin()) {
     const minPlan = h('select', { style: 'width:auto' }, [['', 'Alleen wie je aanvinkt'], ['basis', 'Basis, Standaard en Pro'], ['standaard', 'Standaard en Pro'], ['pro', 'Alleen Pro']]
@@ -231,8 +232,19 @@ async function renderLibrary(root) {
 
   const search = h('input', { placeholder: 'Zoek op titel, artiest of tag…', value: state.q });
   const tableHolder = h('div', { class: 'table-wrap' });
+  // Selection bar: move the ticked tracks to another collection ("indelen").
+  const selBar = h('div', { class: 'row hidden', style: 'gap:8px;margin:8px 0;padding:8px 10px;border:1px solid var(--accent);border-radius:8px' });
+  const renderSel = () => {
+    selBar.classList.toggle('hidden', !state.sel.size);
+    selBar.replaceChildren(h('b', { class: 'grow' }, `${state.sel.size} geselecteerd`),
+      h('button', { class: 'btn small primary', onclick: async () => {
+        const r = await moveToCollection([...state.sel], selected.id);
+        if (r) { state.sel.clear(); renderMain(); }
+      } }, '📁 Verplaats naar collectie…'),
+      h('button', { class: 'btn small', onclick: () => { state.sel.clear(); loadFiles(); } }, 'Selectie opheffen'));
+  };
   search.addEventListener('input', () => { state.q = search.value; clearTimeout(search.t); search.t = setTimeout(loadFiles, 250); });
-  card.append(h('div', { style: 'margin:14px 0 6px' }, search), tableHolder);
+  card.append(h('div', { style: 'margin:14px 0 6px' }, search), selBar, tableHolder);
   body.append(card);
 
   async function loadFiles() {
@@ -240,12 +252,19 @@ async function renderLibrary(root) {
     if (state.q) params.set('q', state.q);
     params.set('limit', '500');
     const { files, total } = await api('GET', `/api/files?${params}`);
+    renderSel();
     if (!files.length) { tableHolder.replaceChildren(h('p', { class: 'muted' }, state.q ? 'Niets gevonden.' : 'Nog geen bestanden in deze collectie.')); return; }
+    const pick = selected.can_upload;
+    const tick = (f) => h('input', { type: 'checkbox', checked: state.sel.has(f.id), title: 'Selecteren om te verplaatsen', style: 'width:auto',
+      onchange: (e) => { if (e.target.checked) state.sel.add(f.id); else state.sel.delete(f.id); renderSel(); allBox.checked = files.every((x) => state.sel.has(x.id)); } });
+    const allBox = h('input', { type: 'checkbox', title: 'Alles in deze lijst selecteren', style: 'width:auto', checked: files.every((x) => state.sel.has(x.id)),
+      onchange: (e) => { for (const f of files) { if (e.target.checked) state.sel.add(f.id); else state.sel.delete(f.id); } loadFiles(); } });
     tableHolder.replaceChildren(
       total > files.length ? h('p', { class: 'muted' }, `De nieuwste ${files.length} van ${total.toLocaleString('nl-NL')} bestanden. Zoek om een bepaald nummer te vinden.`) : '',
       h('table', {},
-      h('tr', {}, h('th', {}, ''), h('th', {}, 'Titel'), h('th', {}, 'Artiest'), h('th', {}, 'Duur'), h('th', {}, 'Grootte'), h('th', {}, '')),
+      h('tr', {}, pick ? h('th', {}, allBox) : null, h('th', {}, ''), h('th', {}, 'Titel'), h('th', {}, 'Artiest'), h('th', {}, 'Duur'), h('th', {}, 'Grootte'), h('th', {}, '')),
       files.map((f) => h('tr', {},
+        pick ? h('td', {}, tick(f)) : null,
         h('td', {}, h('button', { class: 'btn small', title: 'Afspelen', onclick: () => play(f) }, '▶')),
         h('td', {}, f.title, f.tags.length ? h('div', {}, f.tags.map((t) => h('span', { class: 'chip', style: 'margin-right:4px' }, t))) : null),
         h('td', {}, f.artist || h('span', { class: 'muted' }, '–')),
@@ -305,16 +324,41 @@ function play(f) {
 }
 
 async function editFile(f) {
+  const cols = (state.collections || []).filter((c) => c.can_upload || c.id === f.collection_id);
   const v = await askForm('Nummer bewerken', [
     { name: 'title', label: 'Titel', value: f.title },
     { name: 'artist', label: 'Artiest', value: f.artist },
     { name: 'tags', label: 'Tags (komma-gescheiden)', value: f.tags.join(', ') },
+    { name: 'collection', label: 'Collectie', type: 'select', options: cols.map((c) => [String(c.id), c.name]), value: String(f.collection_id) },
   ]);
   if (!v) return;
+  const body = { title: v.title, artist: v.artist, tags: v.tags.split(',').map((t) => t.trim()).filter(Boolean) };
+  if (Number(v.collection) !== f.collection_id) body.collection_id = Number(v.collection);
   try {
-    await api('PATCH', `/api/files/${f.id}`, { title: v.title, artist: v.artist, tags: v.tags.split(',').map((t) => t.trim()).filter(Boolean) });
+    await api('PATCH', `/api/files/${f.id}`, body);
   } catch (e) { alert(e.message); return; }
   renderMain();
+}
+
+// Move tracks to another (or a new) collection. Resolves with { moved, to } or false.
+async function moveToCollection(ids, fromId) {
+  const options = (state.collections || []).filter((c) => c.can_upload && c.id !== fromId).map((c) => [String(c.id), `${c.name} (${c.file_count})`]);
+  if (isAdmin()) options.push(['new', '+ Nieuwe collectie…']);
+  if (!options.length) { alert('Er is geen andere collectie waar je in mag zetten.'); return false; }
+  const v = await askForm(`${ids.length} ${ids.length === 1 ? 'nummer' : 'nummers'} verplaatsen`, [
+    { name: 'to', label: 'Naar collectie', type: 'select', options, value: options[0][0] },
+    { name: 'name', label: 'Naam van de nieuwe collectie', showIf: 'to=new', placeholder: 'bijv. Frits Stein' },
+  ], { ok: 'Verplaatsen' });
+  if (!v) return false;
+  try {
+    let to = Number(v.to);
+    if (v.to === 'new') {
+      if (!v.name.trim()) { alert('Vul een naam in voor de nieuwe collectie.'); return false; }
+      to = (await api('POST', '/api/collections', { name: v.name.trim() })).collection.id;
+    }
+    const r = await api('PUT', '/api/files/move', { ids, collection_id: to });
+    return { moved: r.moved, to };
+  } catch (e) { alert(e.message); return false; }
 }
 
 // ---------- connect (mAirList etc.) ----------

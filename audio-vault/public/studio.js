@@ -1238,6 +1238,7 @@ function fileMenu(e, f, { playlist = false } = {}) {
       item(`🚫  Niet in nonstop (${ids.length} nummers)`, () => { addNonstopBlocks(ids.map((id) => ({ kind: 'file', value: id }))); clearSelection(); }),
       item(`⇥  Naadloos aansluiten aan (${ids.length} nummers)`, () => { setSegue(ids, true); clearSelection(); }),
       item('⇥  Naadloos aansluiten uit', () => { setSegue(ids, false); clearSelection(); }),
+      ...(canMoveTo().length ? [item(`📁  Verplaats naar collectie… (${ids.length})`, () => moveTracks(ids))] : []),
       item('✕  Selectie opheffen', clearSelection));
   } else if (playlist) menu.replaceChildren(
     h('div', { class: 'ctx-title' }, label(f)),
@@ -1253,6 +1254,7 @@ function fileMenu(e, f, { playlist = false } = {}) {
     item('🎵  Op een jingle-knop zetten', () => assignToCart([f.id])),
     item(isFav(f.id) ? '☆  Uit favorieten' : '★  Favoriet', () => setFav([f.id], !isFav(f.id))),
     ...(isAdminUser() ? [item('✂  Mix bewerken…', () => openMixEditor(f.id))] : []),
+    ...(canMoveTo().length ? [item('📁  Verplaats naar collectie…', () => moveTracks([f.id]))] : []),
     item('⚑  Probleem melden…', () => openReport(f.id)),
     ...nonstopMenuItems(f, item));
   menu.style.left = `${Math.min(e.clientX, innerWidth - 240)}px`;
@@ -1737,8 +1739,7 @@ async function boot() {
       ? { uid: newUid(), marker: i.marker, color: i.color, state: i.played ? 'played' : 'queued' }
       : { uid: newUid(), id: i.id, stopAfter: Boolean(i.stopAfter), state: i.played ? 'played' : 'queued' }));
 
-  $('lib-collection').replaceChildren(h('option', { value: '' }, 'Alle collecties'), ...collections.map((c) => h('option', { value: c.id }, c.name)),
-    h('option', { value: 'nonstop' }, '🚫 Niet in nonstop'));
+  fillCollectionSelect();
   $('lib-collection').addEventListener('change', searchLibrary);
   $('lib-search').addEventListener('input', searchLibrarySoon);
   $('lib-sort').value = S.settings.librarySort || 'name';
@@ -1997,6 +1998,41 @@ async function markVocals(d) {
     status(`🎤 Begin zang opgeslagen: ${fmtPrecise(t)} — voortaan telt de studio af tot hier`);
     render();
   } catch (e) { status(`Begin zang opslaan lukt niet: ${e.message}`); }
+}
+
+// ---------- collections in the studio: filter list and "indelen" (move tracks) ----------
+function fillCollectionSelect() {
+  const keep = $('lib-collection').value;
+  $('lib-collection').replaceChildren(h('option', { value: '' }, 'Alle collecties'), ...S.collections.map((c) => h('option', { value: c.id }, c.name)),
+    h('option', { value: 'nonstop' }, '🚫 Niet in nonstop'));
+  $('lib-collection').value = [...$('lib-collection').options].some((o) => o.value === keep) ? keep : '';
+}
+const canMoveTo = () => S.collections.filter((c) => c.can_upload);
+async function moveTracks(ids) {
+  const options = canMoveTo().map((c) => [String(c.id), c.name]);
+  if (isAdminUser()) options.push(['new', '+ Nieuwe collectie…']);
+  if (!options.length) { status('Je mag in geen enkele collectie nummers zetten.'); return; }
+  const v = await askForm(`${ids.length} ${ids.length === 1 ? 'nummer' : 'nummers'} verplaatsen`, [
+    { name: 'to', label: 'Naar collectie', type: 'select', options, value: options[0][0] },
+    { name: 'name', label: 'Naam van de nieuwe collectie', showIf: 'to=new', placeholder: 'bijv. Frits Stein' },
+  ], { ok: 'Verplaatsen' });
+  if (!v) return;
+  try {
+    let to = Number(v.to);
+    if (v.to === 'new') {
+      if (!v.name.trim()) { status('Vul een naam in voor de nieuwe collectie.'); return; }
+      to = (await api('POST', '/api/collections', { name: v.name.trim() })).collection.id;
+    }
+    const { moved } = await api('PUT', '/api/files/move', { ids, collection_id: to });
+    for (const id of ids) { const f = S.files.get(id); if (f) f.collection_id = to; }
+    S.collections = (await api('GET', '/api/collections')).collections;
+    fillCollectionSelect();
+    const name = (S.collections.find((c) => c.id === to) || {}).name || '';
+    logEvent('INFO', `${moved} ${moved === 1 ? 'nummer' : 'nummers'} verplaatst naar ${name}`);
+    status(`📁 ${moved} ${moved === 1 ? 'nummer' : 'nummers'} verplaatst naar ${name}`);
+    clearSelection();
+    searchLibrary();
+  } catch (e) { status(`Verplaatsen lukt niet: ${e.message}`); }
 }
 
 // ---------- mix editor (admins): begin, mix point and end by hand ----------

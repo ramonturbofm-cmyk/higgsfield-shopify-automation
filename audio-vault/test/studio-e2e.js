@@ -231,6 +231,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check('praat-afteller telt af tot de zang', /^0:0[1-4]$/.test(introText.trim()), introText);
     check('praat-afteller weg na het begin van de zang', await waitFor(() => page.isHidden('#now-intro'), 7000));
     await page.click('#btn-stop'); await sleep(500);
+    // indelen: right-click a track -> move to a new collection
+    await page.click('#library .lib-row:has-text("Track 3")', { button: 'right' });
+    await page.click('#slot-menu button:has-text("Verplaats naar collectie")');
+    await page.selectOption('dialog[open] select[name=to]', 'new');
+    await page.fill('dialog[open] input[name=name]', 'Polka klassiekers');
+    await page.screenshot({ path: path.join(OUT, 'studio-verplaats.png') });
+    await page.click('dialog[open] button[value=ok]'); await sleep(1200);
+    const movedTo = (await pool.query("SELECT c.name FROM audio_files f JOIN collections c ON c.id = f.collection_id WHERE f.title = 'Track 3'")).rows[0];
+    check('indelen: nummer naar nieuwe collectie', movedTo && movedTo.name === 'Polka klassiekers', JSON.stringify(movedTo));
+    check('indelen: collectie staat in de filterlijst', await page.$eval('#lib-collection', (s) => [...s.options].some((o) => o.textContent === 'Polka klassiekers')));
     // logged out: a clear warning, and the playlist is not skipped item by item
     await page.context().clearCookies();
     await page.evaluate(() => { blobCache.clear(); S.playlist = []; const by = (t) => [...S.files.values()].find((f) => f.title === t).id; addToPlaylist([by('Track 3'), by('Track 4')]); cueNext({ startWhenReady: true }); });

@@ -797,6 +797,24 @@ function createApp({ pool, storageDir, sessionSecret, publicUrl, maxUploadMb = 5
     res.json({ files: rows });
   }));
 
+  // Move tracks to another collection ("indelen"). Needs upload rights on the tracks' own
+  // collections and on the target. Playlists, hour clocks, jingle buttons and favourites keep
+  // working: they point at the track, not at the collection.
+  app.put('/api/files/move', requireUser, wrap(async (req, res) => {
+    const ids = (Array.isArray(req.body && req.body.ids) ? req.body.ids : []).map(Number).filter(Number.isInteger).slice(0, 5000);
+    const target = Number(req.body && req.body.collection_id);
+    if (!ids.length) throw new HttpError(400, 'Geen nummers opgegeven');
+    if (!Number.isInteger(target) || !(await lib.collectionAccess(pool, req.user, target)).upload) throw new HttpError(403, 'Geen rechten op de doelcollectie');
+    const { rows: files } = await pool.query('SELECT id, collection_id FROM audio_files WHERE id = ANY($1)', [ids]);
+    const allowed = new Map();
+    for (const f of files) {
+      if (!allowed.has(f.collection_id)) allowed.set(f.collection_id, (await lib.collectionAccess(pool, req.user, f.collection_id)).upload);
+      if (!allowed.get(f.collection_id)) throw new HttpError(403, 'Je mag deze nummers niet verplaatsen');
+    }
+    const { rowCount } = await pool.query('UPDATE audio_files SET collection_id = $1 WHERE id = ANY($2) AND collection_id <> $1', [target, files.map((f) => f.id)]);
+    res.json({ moved: rowCount });
+  }));
+
   // ---------- studio (Audio OnAir Turbo) ----------
 
   // Nonstop filter (per person): what the uurklok never plans for them.
