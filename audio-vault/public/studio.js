@@ -1379,6 +1379,14 @@ function renderCart() {
       ondragleave: (e) => e.currentTarget.classList.remove('over'),
       ondrop: (e) => {
         e.preventDefault();
+        // A jingle button dropped on another button: they swap places.
+        const from = e.dataTransfer.getData('text/aot-slot');
+        if (from !== '') {
+          const a = Number(from);
+          if (a !== index) { const tmp = slots[a]; slots[a] = slots[index] || null; slots[index] = tmp; stopCart(a); stopCart(index); }
+          saveSettingsSoon(); preloadCartPage(); renderCart();
+          return;
+        }
         const id = Number(e.dataTransfer.getData('text/aot-file'));
         if (!id) return;
         slots[index] = { id, color: (slot && slot.color) || SLOT_COLORS[index % SLOT_COLORS.length] };
@@ -1400,6 +1408,14 @@ function renderCart() {
       ...common,
       class: `slot${player ? ' playing' : ''}${player && player.loading ? ' loading' : ''}`,
       style: { '--slot': slot.color },
+      title: 'Klik = afspelen · sleep naar de playlist om hem in te plannen · sleep naar een andere knop om te wisselen · rechtsklik = meer',
+      draggable: 'true',
+      // Drag to the playlist (adds the jingle there) or onto another button (swap).
+      ondragstart: (e) => {
+        e.dataTransfer.setData('text/aot-file', String(file.id));
+        e.dataTransfer.setData('text/aot-slot', String(index));
+        e.dataTransfer.effectAllowed = 'copyMove';
+      },
       onclick: () => cartTrigger(index),
     },
     h('div', { class: 'slot-fill' }),
@@ -1418,6 +1434,8 @@ function slotMenu(e, index) {
   menu.replaceChildren(
     ...SLOT_COLORS.map((c) => h('button', { class: 'sw', style: { background: c }, onclick: () => { cartSlots()[index].color = c; saveSettingsSoon(); renderCart(); close(); } })),
     ...(selectedIds().length === 1 ? [h('button', { class: 'mini wide', onclick: () => { replaceSlot(index, selectedIds()[0]); close(); } }, 'Vervangen door selectie')] : []),
+    h('button', { class: 'mini wide', onclick: () => { close(); addNext(cartSlots()[index].id); } }, '⤴ Als volgende in de playlist'),
+    h('button', { class: 'mini wide', onclick: () => { close(); addToPlaylist(cartSlots()[index].id); } }, '+ Achteraan de playlist'),
     h('button', { class: 'mini wide', onclick: () => { close(); renameSlotCategory(index); } }, 'Categorie…'),
     h('button', { class: 'mini wide', onclick: () => { close(); showSlotInfo(index); } }, 'Eigenschappen'),
     h('button', { class: 'mini wide', onclick: () => {

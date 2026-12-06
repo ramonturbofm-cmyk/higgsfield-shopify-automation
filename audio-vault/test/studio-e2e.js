@@ -118,6 +118,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('jingle op knop gezet', Boolean(slot) && (await slot.textContent()).includes('Jingle 1'));
   await slot.click();
   check('jingle speelt', await waitFor(async () => page.evaluate(() => S.cartPlayers.size === 1)));
+  // A jingle button dragged onto the playlist is planned there.
+  const before = await page.evaluate(() => S.playlist.filter((i) => S.files.get(i.id) && /Jingle 1/.test(S.files.get(i.id).title)).length);
+  await page.dragAndDrop('#cart button.slot', '#playlist');
+  check('jingle-knop naar playlist gesleept', await waitFor(async () => page.evaluate((b) => S.playlist.filter((i) => S.files.get(i.id) && /Jingle 1/.test(S.files.get(i.id).title)).length === b + 1, before)));
   results.push(['INFO', 'jingle stopt vanzelf: niet te meten zonder geluidskaart (omgeving)', '']); if (0) check('jingle stopt vanzelf', await waitFor(async () => page.evaluate(() => S.cartPlayers.size === 0), 8000),
     JSON.stringify(await page.evaluate(() => [...S.cartPlayers.values()].map((p) => ({ t: p.audio.currentTime, d: p.audio.duration, ended: p.audio.ended, paused: p.audio.paused })))));
 
