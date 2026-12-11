@@ -193,11 +193,14 @@ function renderMain() {
 
 async function renderLibrary(root) {
   state.collections = (await api('GET', '/api/collections')).collections;
-  if (state.selected && !state.collections.some((c) => c.id === state.selected)) state.selected = null;
+  if (state.selected && state.selected !== 'search' && !state.collections.some((c) => c.id === state.selected)) state.selected = null;
   if (!state.selected && state.collections.length) state.selected = state.collections[0].id;
   const selected = state.collections.find((c) => c.id === state.selected);
 
-  const side = h('div', { class: 'card collections' }, h('h2', {}, 'Collecties'),
+  const side = h('div', { class: 'card collections' },
+    state.collections.length ? h('button', { class: state.selected === 'search' ? 'active' : '', title: 'Zoek in alle collecties tegelijk (om te verwijderen of te verplaatsen)',
+      onclick: () => { state.selected = 'search'; renderMain(); } }, h('span', {}, '🔍 Zoeken in alles'), h('span', { class: 'muted' }, '')) : null,
+    h('h2', {}, 'Collecties'),
     state.collections.length ? null : h('p', { class: 'muted' }, isAdmin() ? 'Nog geen collecties. Maak er hieronder een aan, bijv. "Jingles" of "Muziek".' : 'Je hebt nog geen toegang tot collecties. Vraag de beheerder.'),
     state.collections.map((c) => h('button', { class: c.id === state.selected ? 'active' : '', onclick: () => { state.selected = c.id; renderMain(); } },
       h('span', {}, c.name), h('span', { class: 'muted' }, c.file_count))),
@@ -207,6 +210,7 @@ async function renderLibrary(root) {
 
   const body = h('div');
   root.append(h('div', { class: 'layout' }, side, body));
+  if (state.selected === 'search') { renderSearchAll(body); return; }
   if (!selected) return;
 
   const head = h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'margin:0' }, selected.name),
@@ -288,6 +292,95 @@ async function renderLibrary(root) {
             } }, 'Verwijder')] : null)))));
   }
   loadFiles();
+}
+
+// Search the whole database (every collection at once), tick what has to go and delete
+// or move it in one go. Deleting asks first and names the tracks; a track that is in a
+// collection you may not change has no tick box.
+function renderSearchAll(body) {
+  if (state.searchSel === undefined) state.searchSel = new Map(); // id -> "Artiest – Titel"
+  const sel = state.searchSel;
+  const collName = new Map(state.collections.map((c) => [c.id, c.name]));
+  const canChange = new Set(state.collections.filter((c) => c.can_upload).map((c) => c.id));
+  const search = h('input', { placeholder: 'Zoek op titel, artiest, genre of tag… (minstens 2 letters)', value: state.searchQ || '', autofocus: true });
+  const where = h('select', { style: 'width:auto' }, h('option', { value: '' }, 'Alle collecties'),
+    state.collections.map((c) => h('option', { value: String(c.id) }, c.name)));
+  where.value = state.searchColl || '';
+  const results = h('div', { class: 'table-wrap' });
+  const selBar = h('div', { class: 'row hidden', style: 'gap:8px;margin:8px 0;padding:8px 10px;border:1px solid var(--accent);border-radius:8px' });
+  const label = (f) => (f.artist ? `${f.artist} – ${f.title}` : f.title);
+
+  function renderSel() {
+    selBar.classList.toggle('hidden', !sel.size);
+    selBar.replaceChildren(h('b', { class: 'grow' }, `${sel.size} geselecteerd`),
+      h('button', { class: 'btn small primary', onclick: async () => {
+        const r = await moveToCollection([...sel.keys()], null);
+        if (r) { sel.clear(); renderMain(); }
+      } }, '📁 Verplaats naar collectie…'),
+      h('button', { class: 'btn small danger', onclick: () => removeSelected() }, `🗑 Verwijderen (${sel.size})`),
+      h('button', { class: 'btn small', onclick: () => { sel.clear(); load(); } }, 'Selectie opheffen'));
+  }
+  async function removeSelected() {
+    const names = [...sel.values()];
+    const shown = names.slice(0, 12).map((n) => `• ${n}`).join('\n') + (names.length > 12 ? `\n… en nog ${names.length - 12}` : '');
+    if (!confirm(`${names.length} ${names.length === 1 ? 'nummer' : 'nummers'} uit de database verwijderen?\n\n${shown}\n\nUit playlists, jingle-knoppen en uurklokken gaan ze ook. Muziek uit je muziekmap blijft op de schijf staan, maar komt niet vanzelf terug in de database.`)) return;
+    try {
+      const { deleted } = await api('POST', '/api/files/delete', { ids: [...sel.keys()] });
+      sel.clear();
+      alert(`${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd.`);
+      renderMain(); // fresh counts in the collection list; the search stays
+    } catch (e) { alert(e.message); }
+  }
+
+  async function load() {
+    renderSel();
+    const q = search.value.trim();
+    state.searchQ = search.value; state.searchColl = where.value;
+    if (q.length < 2) { results.replaceChildren(h('p', { class: 'muted' }, 'Typ minstens 2 letters van de titel, artiest, het genre of een tag. Je zoekt in alle collecties tegelijk.')); return; }
+    const params = new URLSearchParams({ q, limit: '500', sort: 'name' });
+    if (where.value) params.set('collection_id', where.value);
+    const token = (load.token = (load.token || 0) + 1);
+    const { files, total } = await api('GET', `/api/files?${params}`);
+    if (token !== load.token) return; // a newer search is already running
+    if (!files.length) { results.replaceChildren(h('p', { class: 'muted' }, 'Niets gevonden.')); return; }
+    const pickable = files.filter((f) => canChange.has(f.collection_id));
+    const allBox = h('input', { type: 'checkbox', title: 'Alle gevonden nummers selecteren', style: 'width:auto',
+      checked: pickable.length > 0 && pickable.every((f) => sel.has(f.id)),
+      onchange: (e) => { for (const f of pickable) { if (e.target.checked) sel.set(f.id, label(f)); else sel.delete(f.id); } load(); } });
+    results.replaceChildren(
+      h('p', { class: 'muted' }, total > files.length
+        ? `${total.toLocaleString('nl-NL')} gevonden; de eerste ${files.length} staan hieronder. Maak je zoekopdracht preciezer om de rest te zien.`
+        : `${total.toLocaleString('nl-NL')} gevonden.`),
+      h('table', {},
+        h('tr', {}, h('th', {}, pickable.length ? allBox : ''), h('th', {}, ''), h('th', {}, 'Titel'), h('th', {}, 'Artiest'), h('th', {}, 'Collectie'), h('th', {}, 'Duur'), h('th', {}, 'Grootte'), h('th', {}, '')),
+        files.map((f) => {
+          const may = canChange.has(f.collection_id);
+          return h('tr', {},
+            h('td', {}, may ? h('input', { type: 'checkbox', checked: sel.has(f.id), style: 'width:auto', title: 'Selecteren om te verwijderen of te verplaatsen',
+              onchange: (e) => { if (e.target.checked) sel.set(f.id, label(f)); else sel.delete(f.id); renderSel(); allBox.checked = pickable.every((x) => sel.has(x.id)); } }) : ''),
+            h('td', {}, h('button', { class: 'btn small', title: 'Afspelen', onclick: () => play(f) }, '▶')),
+            h('td', {}, f.title),
+            h('td', {}, f.artist || h('span', { class: 'muted' }, '–')),
+            h('td', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); state.selected = f.collection_id; renderMain(); } }, collName.get(f.collection_id) || '–')),
+            h('td', { class: 'num' }, fmtDuration(f.duration_seconds)),
+            h('td', { class: 'num' }, fmtSize(f.size_bytes)),
+            h('td', { style: 'white-space:nowrap' }, may ? [h('button', { class: 'btn small', onclick: () => editFile(f) }, 'Bewerk'), ' ',
+              h('button', { class: 'btn small danger', onclick: async () => {
+                if (!confirm(`"${label(f)}" uit de database verwijderen?`)) return;
+                try { await api('POST', '/api/files/delete', { ids: [f.id] }); sel.delete(f.id); renderMain(); } catch (err) { alert(err.message); }
+              } }, 'Verwijder')] : null));
+        })));
+    renderSel();
+  }
+  search.addEventListener('input', () => { clearTimeout(search.t); search.t = setTimeout(load, 250); });
+  where.addEventListener('change', load);
+  body.append(h('div', { class: 'card' },
+    h('h2', { style: 'margin:0 0 4px' }, '🔍 Zoeken in de hele database'),
+    h('p', { class: 'muted', style: 'margin:0 0 10px' }, 'Zoek platen in alle collecties tegelijk, vink aan wat weg moet en verwijder of verplaats ze in één keer.'),
+    h('div', { class: 'row', style: 'gap:8px' }, h('div', { class: 'grow' }, search), where),
+    selBar, results));
+  load();
+  setTimeout(() => search.focus(), 0);
 }
 
 function uploadBox(collection) {

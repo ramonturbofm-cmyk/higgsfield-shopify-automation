@@ -276,6 +276,36 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await p2.screenshot({ path: path.join(OUT, 'studio-elders-ingelogd.png') });
     await ctx2.close();
   }
+  // Bibliotheek → "Zoeken in alles": find tracks in every collection, tick them, delete.
+  {
+    const adm = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+    adm.on('pageerror', (e) => errors.push(e.message));
+    await adm.goto(base);
+    await adm.fill('input[name=email]', 'ramon@example.com');
+    await adm.fill('input[name=password]', 'supergeheim1');
+    await adm.click('button[type=submit]');
+    await adm.waitForTimeout(600);
+    await adm.click('button:has-text("Zoeken in alles")');
+    await adm.fill('input[placeholder^="Zoek op titel, artiest, genre"]', 'Jingle');
+    await adm.waitForTimeout(800);
+    const found = await adm.$$eval('table tr td:nth-child(3)', (td) => td.map((x) => x.textContent));
+    check('zoeken in alles: vindt nummers uit elke collectie', found.length === 2 && found.every((t) => /Jingle/.test(t)), found.join(', '));
+    await adm.click('table tr th input[type=checkbox]');
+    await adm.waitForTimeout(400);
+    await adm.screenshot({ path: path.join(OUT, 'bibliotheek-zoeken-resultaten.png') });
+    const bar = await adm.textContent('button:has-text("Verwijderen (")');
+    check('zoeken in alles: alles aanvinken', /Verwijderen \(2\)/.test(bar), bar);
+    let asked = '';
+    adm.on('dialog', (d) => { if (!asked) asked = d.message(); d.accept(); }); // confirm, then "2 nummers verwijderd."
+    await adm.click('button:has-text("Verwijderen (")');
+    await adm.waitForTimeout(1200);
+    check('zoeken in alles: vraagt eerst, met de titels', /2 nummers uit de database verwijderen/.test(asked) && /Jingle 1/.test(asked) && /Jingle 2/.test(asked), asked.split('\n').slice(0, 4).join(' | '));
+    const left = await pool.query("SELECT count(*)::int AS n FROM audio_files WHERE title LIKE 'Jingle%'");
+    check('zoeken in alles: echt verwijderd', left.rows[0].n === 0, String(left.rows[0].n));
+    check('zoeken in alles: lijst bijgewerkt', /Niets gevonden/.test(await adm.textContent('.layout')));
+    await adm.screenshot({ path: path.join(OUT, 'bibliotheek-zoeken.png') });
+    await adm.close();
+  }
   const realErrors = errors.filter((e) => !/AudioContext encountered an error from the audio device|status of 40[14]/.test(e));
   check('geen JavaScript-fouten', realErrors.length === 0, realErrors.slice(0, 3).join(' | '));
   await page.screenshot({ path: path.join(OUT, 'studio-end.png') });

@@ -642,6 +642,17 @@ Elke maand nieuwe muziek alleen voor Standaard en Pro: zet nieuwe nummers eerst 
 een collectie *Nieuw* (*Standaard en Pro*) en verplaats ze na een maand naar de
 vaste collecties.
 
+## Zoeken in alles (platen opzoeken en verwijderen)
+
+In de **Bibliotheek** staat boven de collecties **🔍 Zoeken in alles**: zoek op titel,
+artiest, genre of tag in alle collecties tegelijk (of kies er één). Vink nummers aan
+(of met het vakje bovenaan alles wat gevonden is) en kies **🗑 Verwijderen** of
+**📁 Verplaats naar collectie…**. Verwijderen vraagt eerst, met de titels erbij.
+Verwijderde nummers gaan ook uit playlists, jingle-knoppen en uurklokken; muziek uit
+je muziekmap blijft op de schijf staan maar komt niet vanzelf terug in de database.
+Via de collectienaam spring je naar die collectie. In de studio kan het ook: zoek in
+de database, selecteer en kies met rechtsklik *Verwijderen uit database*.
+
 ## Logins, apparatenlimiet en alarm
 
 - Standaard mag één account op meerdere plekken tegelijk ingelogd zijn (zie hierboven).
