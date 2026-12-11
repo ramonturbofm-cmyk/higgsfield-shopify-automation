@@ -10,7 +10,7 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
-const { AUDIO_TYPES, ingestFile, hasFfmpeg } = require('./ingest');
+const { AUDIO_TYPES, ingestFile, hasFfmpeg, hashFile, findDuplicate } = require('./ingest');
 
 // Only one import at a time (manual or automatic), across processes.
 const IMPORT_LOCK = 72727;
@@ -29,7 +29,7 @@ function* walk(dir) {
  * next round (they may still be copying). `skip(file, mtimeMs)` can exclude files
  * that failed before. Resolves with { busy } when another import is running.
  */
-async function importFolder({ pool, filesDir, dir, perFolder = true, collection = 'Muziek', jobs = 2, minAgeMs = 0, log = console.log, skip = () => false, onFailed = () => {} }) {
+async function importFolder({ pool, filesDir, dir, perFolder = true, collection = 'Muziek', jobs = 2, minAgeMs = 0, log = console.log, skip = () => false, onFailed = () => {}, link = false }) {
   const lock = await pool.connect();
   try {
     const { rows: [{ ok }] } = await lock.query('SELECT pg_try_advisory_lock($1) AS ok', [IMPORT_LOCK]);
@@ -53,6 +53,9 @@ async function importFolder({ pool, filesDir, dir, perFolder = true, collection 
       const files = [...walk(root)];
       const { rows: known } = await pool.query('SELECT source_path FROM audio_files WHERE source_path IS NOT NULL');
       const done = new Set(known.map((r) => r.source_path));
+      // Removed from the library on purpose: skip, unless the file was put back afterwards.
+      const { rows: removedRows } = await pool.query('SELECT source_path, removed_at FROM import_removed');
+      const removed = new Map(removedRows.map((r) => [r.source_path, new Date(r.removed_at).getTime()]));
       const now = Date.now();
       let waiting = 0;
       const todo = [];
@@ -60,6 +63,7 @@ async function importFolder({ pool, filesDir, dir, perFolder = true, collection 
         if (done.has(file)) continue;
         let st;
         try { st = fs.statSync(file); } catch { continue; } // removed in the meantime
+        if (removed.has(file) && st.mtimeMs <= removed.get(file)) continue;
         if (now - st.mtimeMs < minAgeMs) { waiting++; continue; } // still being copied?
         if (skip(file, st.mtimeMs)) continue;
         todo.push({ file, mtimeMs: st.mtimeMs });
@@ -67,27 +71,40 @@ async function importFolder({ pool, filesDir, dir, perFolder = true, collection 
       log(`${files.length} audiobestanden gevonden, ${files.length - todo.length - waiting} al geïmporteerd, ${todo.length} nieuw${waiting ? `, ${waiting} nog aan het kopiëren` : ''}.`);
       if (todo.length && !(await hasFfmpeg())) log('Let op: ffmpeg niet gevonden, WAV-bestanden worden niet naar FLAC omgezet.');
 
-      let next = 0; let added = 0; let failed = 0;
+      let next = 0; let added = 0; let failed = 0; let duplicates = 0;
+      const inFlight = new Set();
       async function worker() {
         while (next < todo.length) {
           const { file, mtimeMs } = todo[next++];
           try {
-            const row = await ingestFile({
-              pool, filesDir, source: file, move: false, originalName: path.basename(file),
-              collectionId: await collectionFor(file), userId: owner ? owner.id : null, sourcePath: file,
-            });
+            // Same content already in the database (or being added right now): skip it.
+            const contentHash = await hashFile(file);
+            if (inFlight.has(contentHash) || await findDuplicate(pool, contentHash)) {
+              duplicates++;
+              onFailed(file, mtimeMs, new Error('dubbel'));
+              log(`[${added + failed + duplicates}/${todo.length}] DUBBEL, overgeslagen: ${path.relative(root, file)}`);
+              continue;
+            }
+            inFlight.add(contentHash);
+            let row;
+            try {
+              row = await ingestFile({
+                pool, filesDir, source: file, move: false, originalName: path.basename(file),
+                collectionId: await collectionFor(file), userId: owner ? owner.id : null, sourcePath: file, contentHash, link,
+              });
+            } finally { inFlight.delete(contentHash); }
             added++;
-            log(`[${added + failed}/${todo.length}] ${row.artist ? `${row.artist} - ` : ''}${row.title} → ${row.mime_type}`);
+            log(`[${added + failed + duplicates}/${todo.length}] ${row.artist ? `${row.artist} - ` : ''}${row.title} → ${row.mime_type}`);
           } catch (err) {
             failed++;
             onFailed(file, mtimeMs, err);
-            log(`[${added + failed}/${todo.length}] MISLUKT ${path.relative(root, file)}: ${err.message}`);
+            log(`[${added + failed + duplicates}/${todo.length}] MISLUKT ${path.relative(root, file)}: ${err.message}`);
           }
         }
       }
       await Promise.all(Array.from({ length: Math.max(1, jobs) }, worker));
-      log(`Klaar: ${added} geïmporteerd, ${failed} mislukt.`);
-      return { busy: false, found: files.length, added, failed, waiting };
+      log(`Klaar: ${added} geïmporteerd, ${failed} mislukt${duplicates ? `, ${duplicates} dubbel overgeslagen` : ''}.`);
+      return { busy: false, found: files.length, added, failed, waiting, duplicates };
     } finally {
       await lock.query('SELECT pg_advisory_unlock($1)', [IMPORT_LOCK]);
     }

@@ -61,7 +61,7 @@ function createTranscoder({ filesDir, cacheDir, maxBytes }) {
       return target;
     }
     if (!pending.has(target)) {
-      const job = slot(() => encode(path.join(filesDir, file.storage_key), target))
+      const job = slot(() => encode(file.link_path || path.join(filesDir, file.storage_key), target))
         .then((p) => { total += fs.statSync(p).size; evict(); return fs.existsSync(p) ? p : null; })
         .catch((err) => { console.warn(`Zuinige versie mislukt voor ${file.storage_key}: ${err.message}`); return null; })
         .finally(() => pending.delete(target));

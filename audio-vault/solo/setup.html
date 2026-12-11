@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
+<title>Audio OnAir Turbo Solo</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: radial-gradient(1200px 600px at 50% -10%, #2a0d08 0%, #000 60%); color: #f2f2f2;
+    font: 15px/1.45 "Segoe UI", system-ui, sans-serif; display: grid; place-items: center; }
+  .box { width: 560px; }
+  .head { text-align: center; }
+  img { width: 96px; height: 96px; filter: drop-shadow(0 10px 30px rgba(255, 60, 30, .35)); }
+  h1 { margin: 14px 0 0; font-size: 24px; letter-spacing: .14em; font-weight: 800; }
+  .turbo { color: #ff4a2a; font-weight: 800; letter-spacing: .38em; font-size: 14px; margin: 2px 0 26px .38em; }
+  .step { background: #111114; border: 1px solid #2c2c31; border-radius: 12px; padding: 16px 18px; margin-bottom: 12px; }
+  .step h2 { margin: 0 0 4px; font-size: 15px; }
+  .step p { margin: 0 0 10px; color: #9a9aa2; font-size: 13px; }
+  .row { display: flex; gap: 8px; }
+  .path { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #2c2c31; background: #0b0b0d; color: #fff; font: 13px ui-monospace, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path.empty { color: #6b6b74; font-family: inherit; }
+  button { padding: 10px 14px; border-radius: 8px; border: 1px solid #2c2c31; background: #18181b; color: #f2f2f2; font: inherit; cursor: pointer; }
+  button:hover { border-color: #ff4a2a; }
+  .start { width: 100%; margin-top: 6px; padding: 13px; border: 0; background: #ff3b30; color: #fff; font-weight: 700; letter-spacing: .14em; }
+  .start:disabled { opacity: .5; cursor: default; }
+  .muted { color: #6b6b74; font-size: 12px; margin-top: 6px; }
+  label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; color: #c8c8cf; cursor: pointer; }
+  .error { color: #ff9f0a; min-height: 1.3em; margin-top: 10px; font-size: 14px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="head"><img src="build/icon.svg" alt=""><h1>AUDIO ONAIR</h1><div class="turbo">TURBO SOLO</div></div>
+
+  <div class="step">
+    <h2>1. Waar staat je muziek?</h2>
+    <p>Kies de map met je muziek, bijvoorbeeld D:\Muziek of een map op je NAS. Audio OnAir speelt je muziek daar rechtstreeks af: er wordt niets gekopieerd of veranderd. Elke map erin wordt een collectie.</p>
+    <div class="row"><div class="path empty" id="music">Nog geen map gekozen</div><button id="pick-music">Kies map…</button></div>
+  </div>
+
+  <div class="step">
+    <h2>2. Waar bewaart Audio OnAir zijn gegevens?</h2>
+    <p>De database, je playlists, uurklokken en instellingen. Klein vergeleken met je muziek; de standaardplek is prima.</p>
+    <div class="row"><div class="path" id="data"></div><button id="pick-data">Andere map…</button></div>
+    <div class="muted" id="space"></div>
+  </div>
+
+  <div class="step">
+    <label class="check"><input type="checkbox" id="lan"> <span>Ook bereikbaar voor andere computers in mijn netwerk (bijvoorbeeld de studio openen in een browser op een andere pc). Windows vraagt dan om toestemming in de firewall.</span></label>
+  </div>
+
+  <button class="start" id="go" disabled>STARTEN</button>
+  <div class="error" id="err"></div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let music = '', data = '';
+  const gb = (b) => b == null ? '' : `${(b / 1e9).toLocaleString('nl-NL', { maximumFractionDigits: 0 })} GB vrij`;
+  async function showSpace() { $('space').textContent = gb(await window.solo.freeSpace(data)); }
+  function render() {
+    $('music').textContent = music || 'Nog geen map gekozen'; $('music').classList.toggle('empty', !music); $('music').title = music;
+    $('data').textContent = data; $('data').title = data;
+    $('go').disabled = !music;
+  }
+  (async () => {
+    const c = await window.solo.config();
+    music = c.musicDir || ''; data = c.dataDir || c.defaultDataDir; $('lan').checked = Boolean(c.lan);
+    if (c.running) $('go').textContent = 'OPSLAAN EN OPNIEUW STARTEN';
+    render(); showSpace();
+  })();
+  $('pick-music').onclick = async () => { const d = await window.solo.chooseFolder('music'); if (d) { music = d; render(); } };
+  $('pick-data').onclick = async () => { const d = await window.solo.chooseFolder('data'); if (d) { data = d; render(); showSpace(); } };
+  $('go').onclick = async () => {
+    $('err').textContent = ''; $('go').disabled = true;
+    try { await window.solo.save({ musicDir: music, dataDir: data, lan: $('lan').checked }); }
+    catch (e) { $('err').textContent = String(e.message || e).replace(/^Error invoking remote method 'solo': Error: /, ''); $('go').disabled = false; }
+  };
+</script>
+</body>
+</html>

@@ -4,3 +4,4 @@ storage/
 data/
 .env.*
 !.env.example
+importmap/

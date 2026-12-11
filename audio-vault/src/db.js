@@ -15,6 +15,18 @@ function createPool(connectionString) {
 async function migrate(pool) {
   const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
   await pool.query(sql);
+  await ensureStationKeys(pool);
 }
 
-module.exports = { createPool, migrate };
+// Every account has a station code (RDS / TurboMPX read /api/now-playing?station=<code>).
+// New accounts get one when they are made; older accounts without one get it here.
+async function ensureStationKeys(pool) {
+  const { randomToken } = require('./auth');
+  const { rows } = await pool.query('SELECT id FROM users WHERE station_key IS NULL');
+  for (const { id } of rows) {
+    await pool.query('UPDATE users SET station_key = $1 WHERE id = $2 AND station_key IS NULL', [randomToken(), id]);
+  }
+  return rows.length;
+}
+
+module.exports = { createPool, migrate, ensureStationKeys };

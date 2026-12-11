@@ -2,6 +2,7 @@
 # database, audio, backups and the music folder can be many gigabytes.
 data
 import
+importmap
 storage
 backup
 desktop

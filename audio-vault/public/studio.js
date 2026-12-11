@@ -108,6 +108,13 @@ function mixPoint(f) {
   const end = cueOut(f);
   return end === null ? null : Math.max(cueIn(f), end - S.settings.crossfade);
 }
+// Talk-over time left until the vocals start (seconds), or null when not set / already passed.
+function introLeft(f, t) {
+  if (!f || f.intro_end === null || f.intro_end === undefined || f.segue) return null;
+  const left = f.intro_end - t;
+  return left > 0.05 ? left : null;
+}
+const fmtUp = (sec) => fmt(Math.ceil(sec - 0.001));
 const playLength = (f) => {
   const mix = mixPoint(f);
   return mix === null ? null : mix - cueIn(f);
@@ -360,18 +367,77 @@ async function loadDeck(deck, item) {
   }
 }
 
+// Tell the server what is on air (for RDS, the website and "Nu op de radio"). It always
+// goes to the station of whoever is logged in. A report that fails is tried again
+// (the newest one wins) and the status bar says so, instead of failing silently.
+const onAir = { want: undefined, sending: false, ok: null, error: '', at: null, retry: null };
+function reportOnAir(fileId) {
+  onAir.want = fileId;
+  clearTimeout(onAir.retry);
+  sendOnAir();
+}
+async function sendOnAir() {
+  if (onAir.sending || onAir.want === undefined) return;
+  const fileId = onAir.want;
+  onAir.sending = true;
+  try {
+    const r = await fetch('/api/now-playing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: fileId }) });
+    if (r.status === 401) { showLoggedOut(); throw new Error('niet meer ingelogd'); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `fout ${r.status}`);
+    if (onAir.want === fileId) onAir.want = undefined;
+    if (onAir.ok === false) logEvent('INFO', 'Nu op de radio wordt weer bijgewerkt');
+    onAir.ok = true; onAir.error = ''; onAir.at = new Date();
+  } catch (e) {
+    const msg = e.name === 'TypeError' ? 'server niet bereikbaar' : e.message;
+    if (onAir.ok !== false || onAir.error !== msg) logEvent('ERROR', `Nu op de radio niet bijgewerkt: ${msg}`);
+    onAir.ok = false; onAir.error = msg;
+    onAir.retry = setTimeout(sendOnAir, 15000);
+  } finally {
+    onAir.sending = false;
+    renderOnAirStatus();
+  }
+  if (onAir.want !== undefined && onAir.want !== fileId) sendOnAir(); // a newer item started meanwhile
+}
+function renderOnAirStatus() {
+  const el = $('status-onair');
+  if (!el) return;
+  if (onAir.ok === null) { el.textContent = ''; return; }
+  el.textContent = onAir.ok ? `📡 Station bijgewerkt ${fmtClock(onAir.at).slice(0, 5)}` : `⚠ Station NIET bijgewerkt: ${onAir.error}`;
+  el.style.color = onAir.ok ? '' : '#ff9f0a';
+}
+
+// Not logged in when the studio opens. In a browser: straight to the login page. In the
+// Windows app the login page opens in the second window (the studio window is kept for
+// the studio), so the studio says so and starts by itself as soon as the login worked —
+// e.g. right after "Andere server kiezen…" — instead of staying an empty screen.
+function notLoggedInAtStart() {
+  if (!window.onairUpdate) { location.href = '/'; return; }
+  showLoggedOut('Log in om de studio te starten (het inlogscherm opent in het andere venster).');
+  const wait = setInterval(async () => {
+    try {
+      const r = await fetch('/api/me', { cache: 'no-store' });
+      if (r.ok) { clearInterval(wait); location.reload(); }
+    } catch { /* server not reachable yet: keep waiting */ }
+  }, 2000);
+  location.href = '/'; // the app opens it in the second window
+}
+
 // A login that ran out (or was ended elsewhere): say so loudly instead of failing silently.
 let loggedOutShown = false;
-function showLoggedOut(reason) {
+function showLoggedOut(text) {
   if (loggedOutShown) return;
   loggedOutShown = true;
-  // The server says why, e.g. "Uitgelogd: ingelogd op een ander apparaat".
-  const why = reason && /^Uitgelogd:/.test(reason) ? reason : 'Je bent niet meer ingelogd';
-  logEvent('ERROR', `${why}: nummers kunnen niet worden geladen. Log opnieuw in.`);
+  // The server may say why ("Uitgelogd: ingelogd op een ander apparaat"); other callers
+  // pass their own text; without either, the general message.
+  const fromServer = Boolean(text) && /^Uitgelogd:/.test(text);
+  const custom = Boolean(text) && !fromServer && text !== 'Niet ingelogd';
+  const message = fromServer ? `${text} — de studio kan geen nummers laden. Wat nu speelt, speelt door.`
+    : custom ? text : 'Je bent niet meer ingelogd: de studio kan geen nummers laden. Wat nu speelt, speelt door.';
+  if (!custom) logEvent('ERROR', `${fromServer ? text : 'Niet meer ingelogd'}: nummers kunnen niet worden geladen. Log opnieuw in.`);
   const bar = document.createElement('div');
   bar.setAttribute('role', 'alert');
   bar.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:9999;background:#d70015;color:#fff;font:600 16px system-ui,sans-serif;padding:12px 16px;display:flex;gap:16px;align-items:center;justify-content:center';
-  bar.append(`${why} — de studio kan geen nummers laden. Wat nu speelt, speelt door.`);
+  bar.append(message);
   const btn = document.createElement('button');
   btn.textContent = 'Opnieuw inloggen';
   btn.style.cssText = 'font:inherit;padding:6px 14px;border-radius:8px;border:0;background:#fff;color:#d70015;cursor:pointer';
@@ -420,7 +486,7 @@ function startDeck(deck) {
   deck.audio.play().catch((e) => status(`Afspelen geblokkeerd: ${e.message}`));
   S.live = deck;
   logEvent('INFO', `Player ${deck.name} gestart: ${label(deck.file)}`);
-  api('POST', '/api/now-playing', { file_id: deck.file.id }).catch(() => {});
+  reportOnAir(deck.file.id);
   cueNext();
   savePlaylistSoon();
   render();
@@ -441,7 +507,7 @@ function finishDeck(deck, { advance }) {
     const next = decks.find((d) => d.state === 'playing');
     if (next) S.live = next;
     else if (advance && S.settings.auto && !(item && item.stopAfter) && nextQueued()) cueNext({ startWhenReady: true });
-    else api('POST', '/api/now-playing', { file_id: null }).catch(() => {});
+    else reportOnAir(null);
   }
   cueNext();
   savePlaylistSoon();
@@ -834,13 +900,19 @@ function renderDecks() {
     const stateLabel = err && d.state === 'empty' ? 'FOUT' : { empty: 'LEEG', loading: 'LADEN…', cued: 'KLAAR', playing: d === S.live ? 'ON AIR' : 'UITLOOP', paused: 'PAUZE' }[d.state];
     el.className = `deck ${d.state === 'paused' ? 'playing' : d.state} st-${err && d.state === 'empty' ? 'error' : st}${d === S.live ? ' is-live' : ''}`;
     el.replaceChildren(
-      h('div', { class: 'deck-head' }, h('span', {}, `PLAYER ${d.name}`), h('span', { class: 'deck-state' }, stateLabel)),
+      h('div', { class: 'deck-head' }, h('span', {}, `PLAYER ${d.name}`),
+        d.file && isAdminUser() ? h('button', { class: 'deck-mix', title: 'Mix van dit nummer bewerken', onclick: () => openMixEditor(d.file.id) }, '✂ MIX') : null,
+        h('span', { class: 'deck-state' }, stateLabel)),
       ...(err ? [h('div', { class: 'deck-error', title: err.msg }, `⚠ ${err.skipped === false ? '' : 'Overgeslagen: '}${err.msg}`)] : []),
       h('div', { class: 'deck-title' }, d.file ? d.file.title : '—'),
       h('div', { class: 'deck-artist' }, d.file ? d.file.artist || ' ' : ' ',
         d.file && S.settings.normalize && (d.chained || d.file.loudness_lufs != null) ? h('span', { class: 'deck-gain', title: d.chained ? 'Naadloos: zelfde volume als het vorige nummer' : 'Gelijk volume' }, `${d.chained ? '⇥ ' : ''}${fmtDb(20 * Math.log10(d.audio._norm || 1))}`) : null),
       h('div', { class: 'deck-bar', title: 'Klik of sleep om door te spoelen' }, h('div', { id: `deck-fill-${d.index}` })),
-      h('div', { class: 'deck-time' }, h('span', { id: `deck-pos-${d.index}` }, ''), h('span', { id: `deck-rem-${d.index}` }, '')));
+      h('div', { class: 'deck-time' }, h('span', { id: `deck-pos-${d.index}` }, ''),
+        h('span', { id: `deck-intro-${d.index}`, class: 'deck-intro' }, ''),
+        d.file && isAdminUser() && (d.state === 'playing' || d.state === 'paused')
+          ? h('button', { class: 'deck-zang', title: 'Klik op het moment dat de zang begint: dan telt de studio voortaan af tot hier', onclick: () => markVocals(d) }, '🎤 ZANG') : null,
+        h('span', { id: `deck-rem-${d.index}` }, '')));
   }
 }
 
@@ -859,6 +931,10 @@ function renderTimes() {
     fill.style.width = `${Math.min(100, ((t - start) / (end - start)) * 100) || 0}%`;
     $(`deck-pos-${d.index}`).textContent = fmt(t - start);
     $(`deck-rem-${d.index}`).textContent = fmt(end - t, { sign: '-' });
+    const il = introLeft(d.file, t), ie = $(`deck-intro-${d.index}`);
+    ie.textContent = il === null ? '' : `🎤 ${fmtUp(il)}`;
+    ie.title = il === null ? '' : d.state === 'cued' ? 'Intro: zoveel tijd om te praten tot de zang' : 'Nog zoveel tijd om te praten tot de zang begint';
+    ie.classList.toggle('soon', il !== null && il <= 5 && d.state === 'playing');
   }
 
   const live = S.live;
@@ -879,7 +955,15 @@ function renderTimes() {
     $('now-elapsed').textContent = `${fmt(t - start)} / ${fmt(end - start)}`;
     countdown.textContent = fmt(remaining, { sign: '-' });
     countdown.className = `countdown${remaining < 5 ? ' end' : remaining < 15 ? ' warn' : ''}`;
+    const il = introLeft(f, t), intro = $('now-intro');
+    intro.classList.toggle('hidden', il === null);
+    if (il !== null) { $('now-intro-time').textContent = fmtUp(il); intro.classList.toggle('soon', il <= 5); }
+    const im = $('now-intro-mark'), ie = f.intro_end;
+    im.style.display = ie !== null && ie !== undefined && !f.segue && ie > start && ie < end ? 'block' : 'none';
+    if (ie !== null && ie !== undefined) im.style.left = `${((ie - start) / (end - start)) * 100}%`;
   } else {
+    $('now-intro').classList.add('hidden');
+    $('now-intro-mark').style.display = 'none';
     $('now-title').textContent = '—';
     $('now-artist').textContent = 'Niets op de lucht';
     $('now-fill').style.width = '0';
@@ -1108,7 +1192,8 @@ function libraryRow(f) {
   h('div', { class: 'lib-actions' },
     h('button', { title: 'Voorbeluisteren', 'data-pfl': f.id, class: S.pfl.fileId === f.id ? 'pfl-on' : '', onclick: () => togglePfl(f) }, '🎧'),
     h('button', { title: 'Als volgende afspelen', onclick: (e) => { addNext(targetIds(f)); flashRow(e.target); clearSelection(); } }, '⤴'),
-    h('button', { title: 'Achteraan de playlist', onclick: (e) => { addToPlaylist(targetIds(f)); flashRow(e.target); clearSelection(); } }, '+')));
+    h('button', { title: 'Achteraan de playlist', onclick: (e) => { addToPlaylist(targetIds(f)); flashRow(e.target); clearSelection(); } }, '+'),
+    isAdminUser() ? h('button', { class: f.cues_manual ? 'mix-set' : '', title: f.cues_manual ? 'Mix bewerken (met de hand ingesteld)' : 'Mix bewerken: begin, mixpunt en einde', onclick: (e) => { e.stopPropagation(); openMixEditor(f.id); } }, '✂') : null));
 }
 function flashRow(el) {
   const row = el.closest('.lib-row');
@@ -1159,9 +1244,12 @@ function fileMenu(e, f, { playlist = false } = {}) {
       item(`🚫  Niet in nonstop (${ids.length} nummers)`, () => { addNonstopBlocks(ids.map((id) => ({ kind: 'file', value: id }))); clearSelection(); }),
       item(`⇥  Naadloos aansluiten aan (${ids.length} nummers)`, () => { setSegue(ids, true); clearSelection(); }),
       item('⇥  Naadloos aansluiten uit', () => { setSegue(ids, false); clearSelection(); }),
+      ...(canMoveTo().length ? [item(`📁  Verplaats naar collectie… (${ids.length})`, () => moveTracks(ids))] : []),
+      ...(canDelete(ids) ? [item(`🗑  Verwijderen uit database (${ids.length})`, () => deleteTracks(ids), 'danger')] : []),
       item('✕  Selectie opheffen', clearSelection));
   } else if (playlist) menu.replaceChildren(
     h('div', { class: 'ctx-title' }, label(f)),
+    ...(isAdminUser() ? [item('✂  Mix bewerken…', () => openMixEditor(f.id))] : []),
     item('⚑  Probleem melden…', () => openReport(f.id)),
     ...nonstopMenuItems(f, item));
   else menu.replaceChildren(
@@ -1172,6 +1260,9 @@ function fileMenu(e, f, { playlist = false } = {}) {
     item('🎧  Voorbeluisteren', () => togglePfl(f)),
     item('🎵  Op een jingle-knop zetten', () => assignToCart([f.id])),
     item(isFav(f.id) ? '☆  Uit favorieten' : '★  Favoriet', () => setFav([f.id], !isFav(f.id))),
+    ...(isAdminUser() ? [item('✂  Mix bewerken…', () => openMixEditor(f.id))] : []),
+    ...(canMoveTo().length ? [item('📁  Verplaats naar collectie…', () => moveTracks([f.id]))] : []),
+    ...(canDelete([f.id]) ? [item('🗑  Verwijderen uit database', () => deleteTracks([f.id]), 'danger')] : []),
     item('⚑  Probleem melden…', () => openReport(f.id)),
     ...nonstopMenuItems(f, item));
   menu.style.left = `${Math.min(e.clientX, innerWidth - 240)}px`;
@@ -1294,6 +1385,14 @@ function renderCart() {
       ondragleave: (e) => e.currentTarget.classList.remove('over'),
       ondrop: (e) => {
         e.preventDefault();
+        // A jingle button dropped on another button: they swap places.
+        const from = e.dataTransfer.getData('text/aot-slot');
+        if (from !== '') {
+          const a = Number(from);
+          if (a !== index) { const tmp = slots[a]; slots[a] = slots[index] || null; slots[index] = tmp; stopCart(a); stopCart(index); }
+          saveSettingsSoon(); preloadCartPage(); renderCart();
+          return;
+        }
         const id = Number(e.dataTransfer.getData('text/aot-file'));
         if (!id) return;
         slots[index] = { id, color: (slot && slot.color) || SLOT_COLORS[index % SLOT_COLORS.length] };
@@ -1315,6 +1414,14 @@ function renderCart() {
       ...common,
       class: `slot${player ? ' playing' : ''}${player && player.loading ? ' loading' : ''}`,
       style: { '--slot': slot.color },
+      title: 'Klik = afspelen · sleep naar de playlist om hem in te plannen · sleep naar een andere knop om te wisselen · rechtsklik = meer',
+      draggable: 'true',
+      // Drag to the playlist (adds the jingle there) or onto another button (swap).
+      ondragstart: (e) => {
+        e.dataTransfer.setData('text/aot-file', String(file.id));
+        e.dataTransfer.setData('text/aot-slot', String(index));
+        e.dataTransfer.effectAllowed = 'copyMove';
+      },
       onclick: () => cartTrigger(index),
     },
     h('div', { class: 'slot-fill' }),
@@ -1333,6 +1440,8 @@ function slotMenu(e, index) {
   menu.replaceChildren(
     ...SLOT_COLORS.map((c) => h('button', { class: 'sw', style: { background: c }, onclick: () => { cartSlots()[index].color = c; saveSettingsSoon(); renderCart(); close(); } })),
     ...(selectedIds().length === 1 ? [h('button', { class: 'mini wide', onclick: () => { replaceSlot(index, selectedIds()[0]); close(); } }, 'Vervangen door selectie')] : []),
+    h('button', { class: 'mini wide', onclick: () => { close(); addNext(cartSlots()[index].id); } }, '⤴ Als volgende in de playlist'),
+    h('button', { class: 'mini wide', onclick: () => { close(); addToPlaylist(cartSlots()[index].id); } }, '+ Achteraan de playlist'),
     h('button', { class: 'mini wide', onclick: () => { close(); renameSlotCategory(index); } }, 'Categorie…'),
     h('button', { class: 'mini wide', onclick: () => { close(); showSlotInfo(index); } }, 'Eigenschappen'),
     h('button', { class: 'mini wide', onclick: () => {
@@ -1429,13 +1538,21 @@ function bindSettings() {
   const dlg = $('settings');
   $('btn-settings').addEventListener('click', () => {
     renderSettings(); dlg.showModal();
-    api('GET', '/api/me/station-link').then(({ url }) => { $('set-nowlink').value = url; }).catch(() => {});
+    api('GET', '/api/me/station-link').then((info) => {
+      $('set-nowlink').value = info.url;
+      $('set-rdslink').value = info.now_playing_url;
+      const np = info.now_playing;
+      $('set-onair-check').textContent = `Deze server (${location.host}) toont nu voor ${S.me.email}: ${np ? `${np.artist ? `${np.artist} – ` : ''}${np.title}` : 'niets'}`
+        + (info.last_report_at ? ` · laatste melding ${new Date(info.last_report_at).toLocaleString('nl-NL')}` : ' · nog geen melding ontvangen');
+    }).catch(() => {});
   });
-  $('btn-copy-nowlink').addEventListener('click', async (e) => {
-    $('set-nowlink').select();
-    await navigator.clipboard.writeText($('set-nowlink').value).catch(() => {});
-    e.target.textContent = 'Gekopieerd'; setTimeout(() => (e.target.textContent = 'Kopieer'), 1500);
-  });
+  for (const [btn, field] of [['btn-copy-nowlink', 'set-nowlink'], ['btn-copy-rdslink', 'set-rdslink']]) {
+    $(btn).addEventListener('click', async (e) => {
+      $(field).select();
+      await navigator.clipboard.writeText($(field).value).catch(() => {});
+      e.target.textContent = 'Gekopieerd'; setTimeout(() => (e.target.textContent = 'Kopieer'), 1500);
+    });
+  }
   $('set-station').addEventListener('input', (e) => { S.settings.stationName = e.target.value; applyTheme(); saveSettingsSoon(); });
   $('set-crossfade').addEventListener('change', (e) => { S.settings.crossfade = Math.min(10, Math.max(0, Number(e.target.value) || 0)); saveSettingsSoon(); render(); });
   $('set-fadeout').addEventListener('change', (e) => { S.settings.fadeOut = Math.min(15, Math.max(0.5, Number(e.target.value) || 3)); saveSettingsSoon(); });
@@ -1611,6 +1728,7 @@ function setupReports() {
   });
   $('report-send').addEventListener('click', sendReport);
   $('report-cancel').addEventListener('click', () => $('report').close());
+  initMixEditor();
   if (!S.me || !['owner', 'admin'].includes(S.me.role)) return;
   // Admins: badge with the number of open reports, and a notice when a new one comes in.
   let last = null;
@@ -1634,7 +1752,8 @@ function setupReports() {
 
 async function boot() {
   setupUpdateButton();
-  try { S.me = (await api('GET', '/api/me')).user; } catch { location.href = '/'; return; }
+  try { S.me = (await api('GET', '/api/me')).user; } catch { notLoggedInAtStart(); return; }
+  document.body.classList.toggle('is-admin', isAdminUser());
   const [{ settings }, { collections }] = await Promise.all([api('GET', '/api/me/settings'), api('GET', '/api/collections')]);
   S.settings = { ...DEFAULT_SETTINGS, ...settings };
   S.collections = collections;
@@ -1646,8 +1765,7 @@ async function boot() {
       ? { uid: newUid(), marker: i.marker, color: i.color, state: i.played ? 'played' : 'queued' }
       : { uid: newUid(), id: i.id, stopAfter: Boolean(i.stopAfter), state: i.played ? 'played' : 'queued' }));
 
-  $('lib-collection').replaceChildren(h('option', { value: '' }, 'Alle collecties'), ...collections.map((c) => h('option', { value: c.id }, c.name)),
-    h('option', { value: 'nonstop' }, '🚫 Niet in nonstop'));
+  fillCollectionSelect();
   $('lib-collection').addEventListener('change', searchLibrary);
   $('lib-search').addEventListener('input', searchLibrarySoon);
   $('lib-sort').value = S.settings.librarySort || 'name';
@@ -1893,10 +2011,338 @@ function renderDetails() {
   box.replaceChildren(
     h('div', { class: 'd-head' }, h('span', { class: 'd-title' }, label(f)),
       h('button', { class: 'mini', title: 'Favoriet aan/uit', onclick: () => setFav([f.id], !isFav(f.id)) }, isFav(f.id) ? '★ Favoriet' : '☆ Favoriet'),
+      isAdminUser() ? h('button', { class: 'mini', title: 'Begin, mixpunt en einde zelf instellen', onclick: () => openMixEditor(f.id) }, '✂ Mix') : null,
       h('button', { class: 'mini', title: 'Sluiten (Esc)', onclick: clearSelection }, '✕')),
     details.data && details.data.error ? h('div', { class: 'muted' }, `Details niet beschikbaar: ${details.data.error}`)
       : h('dl', {}, detailRows(file, d).filter(([k]) => k !== 'Artiest' && k !== 'Titel').map(([k, v]) => [h('dt', {}, k), h('dd', { title: String(v) }, String(v))])),
     ...(!details.data ? [h('div', { class: 'muted' }, 'Bestandsgegevens lezen…')] : []));
+}
+
+// "🎤 ZANG" on a playing player (admins): the vocals start now. Saved for everyone at once.
+async function markVocals(d) {
+  const f = d.file;
+  if (!f || !isAdminUser()) return;
+  const t = Math.round(d.audio.currentTime * 100) / 100;
+  try {
+    Object.assign(f, (await api('PUT', `/api/files/${f.id}/intro`, { intro_end: t })).file);
+    logEvent('INFO', `Begin zang gezet: ${label(f)} op ${fmtPrecise(t)}`);
+    status(`🎤 Begin zang opgeslagen: ${fmtPrecise(t)} — voortaan telt de studio af tot hier`);
+    render();
+  } catch (e) { status(`Begin zang opslaan lukt niet: ${e.message}`); }
+}
+
+// ---------- collections in the studio: filter list and "indelen" (move tracks) ----------
+function fillCollectionSelect() {
+  const keep = $('lib-collection').value;
+  $('lib-collection').replaceChildren(h('option', { value: '' }, 'Alle collecties'), ...S.collections.map((c) => h('option', { value: c.id }, c.name)),
+    h('option', { value: 'nonstop' }, '🚫 Niet in nonstop'));
+  $('lib-collection').value = [...$('lib-collection').options].some((o) => o.value === keep) ? keep : '';
+}
+const canMoveTo = () => S.collections.filter((c) => c.can_upload);
+async function moveTracks(ids) {
+  const options = canMoveTo().map((c) => [String(c.id), c.name]);
+  if (isAdminUser()) options.push(['new', '+ Nieuwe collectie…']);
+  if (!options.length) { status('Je mag in geen enkele collectie nummers zetten.'); return; }
+  const v = await askForm(`${ids.length} ${ids.length === 1 ? 'nummer' : 'nummers'} verplaatsen`, [
+    { name: 'to', label: 'Naar collectie', type: 'select', options, value: options[0][0] },
+    { name: 'name', label: 'Naam van de nieuwe collectie', showIf: 'to=new', placeholder: 'bijv. Frits Stein' },
+  ], { ok: 'Verplaatsen' });
+  if (!v) return;
+  try {
+    let to = Number(v.to);
+    if (v.to === 'new') {
+      if (!v.name.trim()) { status('Vul een naam in voor de nieuwe collectie.'); return; }
+      to = (await api('POST', '/api/collections', { name: v.name.trim() })).collection.id;
+    }
+    const { moved } = await api('PUT', '/api/files/move', { ids, collection_id: to });
+    for (const id of ids) { const f = S.files.get(id); if (f) f.collection_id = to; }
+    S.collections = (await api('GET', '/api/collections')).collections;
+    fillCollectionSelect();
+    const name = (S.collections.find((c) => c.id === to) || {}).name || '';
+    logEvent('INFO', `${moved} ${moved === 1 ? 'nummer' : 'nummers'} verplaatst naar ${name}`);
+    status(`📁 ${moved} ${moved === 1 ? 'nummer' : 'nummers'} verplaatst naar ${name}`);
+    clearSelection();
+    searchLibrary();
+  } catch (e) { status(`Verplaatsen lukt niet: ${e.message}`); }
+}
+
+// Remove tracks from the database (whoever may upload in their collection). A track that
+// is on a player right now stays. Music from the music folder does not come back by itself.
+const canDelete = (ids) => ids.every((id) => { const f = S.files.get(id); const c = f && S.collections.find((x) => x.id === f.collection_id); return c && c.can_upload; });
+async function deleteTracks(ids) {
+  const onAir = new Set(decks.filter((d) => d.file).map((d) => d.file.id));
+  const todo = ids.filter((id) => !onAir.has(id));
+  if (!todo.length) { status('Dit nummer staat in een player; stop het eerst.'); return; }
+  const first = S.files.get(todo[0]);
+  const what = todo.length === 1 ? `"${first ? label(first) : 'dit nummer'}"` : `${todo.length} nummers`;
+  if (!confirm(`${what} uit de database verwijderen?\n\nUit de playlist, jingle-knoppen en uurklokken gaan ze ook. Muziek uit je muziekmap blijft op de schijf staan, maar komt niet vanzelf terug in de database.`)) return;
+  try {
+    const { deleted } = await api('POST', '/api/files/delete', { ids: todo });
+    for (const id of todo) S.files.delete(id);
+    logEvent('INFO', `${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd uit de database`);
+    status(`🗑 ${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd${todo.length < ids.length ? ' (wat in een player staat bleef)' : ''}`);
+    clearSelection();
+    searchLibrary();
+  } catch (e) { status(`Verwijderen lukt niet: ${e.message}`); }
+}
+
+// ---------- mix editor (admins): begin, mix point and end by hand ----------
+// What is set here is stored for everyone and the automatic silence analysis never
+// overwrites it. "Automatisch" forgets it and measures the track again.
+const isAdminUser = () => Boolean(S.me && ['owner', 'admin'].includes(S.me.role));
+const MIX_POINTS = [
+  { key: 'cue_in', name: 'Begin', color: '#30d158', lead: 0, hint: 'hier begint het nummer' },
+  { key: 'mix_out', name: 'Mix', color: '#ff9f0a', lead: 6, hint: 'hier start het volgende nummer' },
+  { key: 'cue_out', name: 'Einde', color: '#ff453a', lead: 6, hint: 'hier stopt het nummer' },
+  { key: 'intro_end', name: 'Zang', color: '#2f7bff', lead: 5, hint: 'hier begint de zang: tot hier telt de studio af om te praten', optional: true },
+];
+const MIX_ZOOM = 10; // seconds shown in the zoomed view
+const MIX_RATE = 100; // waveform blocks per second
+const mix = { file: null, url: null, peaks: null, duration: 0, pts: null, sel: 'cue_in', audio: null, raf: 0, drag: null, zoomFrom: 0 };
+
+function fmtPrecise(sec) {
+  const s = Math.max(0, sec || 0);
+  const m = Math.floor(s / 60);
+  return `${m}:${(s - m * 60).toFixed(2).padStart(5, '0')}`;
+}
+function mixPeaks(buffer) {
+  const block = Math.max(1, Math.round(buffer.sampleRate / MIX_RATE));
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i));
+  const n = Math.floor(buffer.length / block);
+  const peaks = new Float32Array(n);
+  let top = 0;
+  for (let b = 0; b < n; b++) {
+    let m = 0;
+    for (const c of channels) for (let i = b * block, e = i + block; i < e; i++) { const v = c[i] < 0 ? -c[i] : c[i]; if (v > m) m = v; }
+    peaks[b] = m; if (m > top) top = m;
+  }
+  if (top) for (let b = 0; b < n; b++) peaks[b] /= top;
+  return peaks;
+}
+function mixPointsFrom(f) {
+  const dur = mix.duration;
+  const end = Math.min(f.cue_out ?? dur, dur);
+  const begin = Math.min(f.cue_in ?? 0, end);
+  const mixAt = Math.min(end, Math.max(begin, f.mix_out ?? end - S.settings.crossfade));
+  const intro = f.intro_end ?? null;
+  return { cue_in: begin, mix_out: mixAt, cue_out: end, intro_end: intro === null ? null : Math.min(end, Math.max(begin, intro)) };
+}
+
+async function openMixEditor(fileId) {
+  if (!isAdminUser()) return;
+  const f = S.files.get(fileId);
+  if (!f) return;
+  mixStop();
+  Object.assign(mix, { file: f, peaks: null, pts: null, sel: 'cue_in', drag: null });
+  $('mix-track').textContent = label(f);
+  $('mix-segue').classList.toggle('hidden', !f.segue);
+  $('mix-msg').textContent = 'Golfvorm laden…';
+  $('mix-points').replaceChildren();
+  $('mix-save').disabled = true;
+  $('mixedit').showModal();
+  mixRender();
+  try {
+    const url = await fileUrl(f);
+    const data = await (await fetch(url)).arrayBuffer();
+    if (mix.file !== f) return;
+    const buffer = await new OfflineAudioContext(1, 1, 22050).decodeAudioData(data);
+    if (mix.file !== f) return;
+    mix.url = url; mix.duration = buffer.duration; mix.peaks = mixPeaks(buffer);
+    mix.pts = mixPointsFrom(f);
+    if (!mix.audio) { mix.audio = new Audio(); mix.audio.preload = 'auto'; }
+    mix.audio.src = url;
+    route(mix.audio, 'pfl');
+    setNormalization(mix.audio, f);
+    $('mix-msg').textContent = f.cues_manual ? 'Deze punten zijn met de hand gezet.' : 'Automatisch gemeten. Verschuif wat je wilt en klik op Opslaan.';
+    $('mix-save').disabled = false;
+    mixRender();
+  } catch (e) {
+    if (mix.file === f) $('mix-msg').textContent = `Kan het nummer niet laden: ${e.message}`;
+  }
+}
+
+function mixSetPoint(key, value) {
+  const p = mix.pts;
+  if (!p) return;
+  const v = Math.round(Math.min(mix.duration, Math.max(0, value)) * 100) / 100;
+  if (key === 'cue_in') p.cue_in = Math.min(v, p.cue_out - 0.5);
+  else if (key === 'cue_out') p.cue_out = Math.max(v, p.cue_in + 0.5);
+  else if (key === 'intro_end') p.intro_end = v;
+  else p.mix_out = v;
+  p.mix_out = Math.min(p.cue_out, Math.max(p.cue_in, p.mix_out));
+  if (p.intro_end !== null) p.intro_end = Math.min(p.cue_out, Math.max(p.cue_in, p.intro_end));
+  mixRender();
+}
+
+function mixCanvas(id) {
+  const c = $(id);
+  const w = Math.max(1, Math.round(c.clientWidth * devicePixelRatio));
+  const hgt = Math.round(Number(c.getAttribute('height')) * devicePixelRatio);
+  if (c.width !== w || c.height !== hgt) { c.width = w; c.height = hgt; }
+  return c;
+}
+function mixZoomFrom() {
+  if (mix.drag && mix.drag.canvas === 'mix-zoom') return mix.zoomFrom;
+  const at = mix.pts ? mix.pts[mix.sel] ?? mix.pts.cue_in : 0;
+  mix.zoomFrom = Math.min(Math.max(0, mix.duration - MIX_ZOOM), Math.max(0, at - MIX_ZOOM / 2));
+  return mix.zoomFrom;
+}
+function drawMixWave(id, from, to) {
+  const c = mixCanvas(id);
+  const g = c.getContext('2d');
+  const css = getComputedStyle(document.documentElement);
+  const W = c.width, H = c.height, mid = H / 2, dpr = devicePixelRatio;
+  g.clearRect(0, 0, W, H);
+  if (!mix.peaks || !(to > from)) return;
+  const x = (t) => ((t - from) / (to - from)) * W;
+  const p = mix.pts;
+  // Played part bright, the cut-off start and end dim.
+  for (let px = 0; px < W; px++) {
+    const t0 = from + (px / W) * (to - from), t1 = from + ((px + 1) / W) * (to - from);
+    let m = 0;
+    for (let b = Math.floor(t0 * MIX_RATE), e = Math.max(b + 1, Math.ceil(t1 * MIX_RATE)); b < e && b < mix.peaks.length; b++) if (mix.peaks[b] > m) m = mix.peaks[b];
+    const inside = t1 > p.cue_in && t0 < p.cue_out;
+    g.fillStyle = inside ? css.getPropertyValue('--text').trim() || '#ddd' : css.getPropertyValue('--line').trim() || '#444';
+    const hh = Math.max(1, m * (mid - 4 * dpr));
+    g.fillRect(px, mid - hh, 1, hh * 2);
+  }
+  // From the mix point the next track already plays: tint that stretch.
+  g.fillStyle = 'rgba(255,159,10,0.14)';
+  g.fillRect(x(p.mix_out), 0, Math.max(0, x(p.cue_out) - x(p.mix_out)), H);
+  g.font = `600 ${11 * dpr}px system-ui, sans-serif`;
+  for (const pt of MIX_POINTS) {
+    if (p[pt.key] === null) continue;
+    const px = Math.round(x(p[pt.key]));
+    if (px < -2 || px > W + 2) continue;
+    g.fillStyle = pt.color;
+    g.fillRect(px - (pt.key === mix.sel ? dpr : dpr / 2), 0, pt.key === mix.sel ? 2 * dpr : dpr, H);
+    const tw = g.measureText(pt.name).width;
+    const lx = Math.min(W - tw - 6 * dpr, Math.max(2 * dpr, px + 4 * dpr));
+    g.fillText(pt.name, lx, (pt.key === 'mix_out' ? 28 : pt.key === 'intro_end' ? 42 : 14) * dpr);
+  }
+  if (mix.audio && !mix.audio.paused) {
+    const px = x(mix.audio.currentTime);
+    g.fillStyle = css.getPropertyValue('--cued').trim() || '#2f7bff';
+    g.fillRect(px - dpr / 2, 0, dpr, H);
+  }
+}
+function mixRender() {
+  if (!$('mixedit').open) return;
+  drawMixWave('mix-wave', 0, mix.duration || 1);
+  const from = mixZoomFrom();
+  drawMixWave('mix-zoom', from, from + Math.min(MIX_ZOOM, mix.duration || MIX_ZOOM));
+  const cur = MIX_POINTS.find((pt) => pt.key === mix.sel);
+  $('mix-zoom-label').textContent = `Ingezoomd op ${cur.name.toLowerCase()} (${MIX_ZOOM} s)`;
+  $('mix-pos').textContent = mix.audio && !mix.audio.paused ? `▶ ${fmtPrecise(mix.audio.currentTime)}` : '';
+  if (!mix.pts) return;
+  const box = $('mix-points');
+  if (box.children.length !== MIX_POINTS.length) {
+    box.replaceChildren(...MIX_POINTS.map((pt) => {
+      const step = (d) => h('button', { type: 'button', onclick: (e) => { e.stopPropagation(); mix.sel = pt.key; mixSetPoint(pt.key, (mix.pts[pt.key] ?? mix.pts.cue_in) + d); } }, `${d > 0 ? '+' : '−'}${Math.abs(d)}`);
+      return h('div', { class: 'mix-point', 'data-key': pt.key, style: `--pc:${pt.color}`, title: pt.hint, onclick: () => { mix.sel = pt.key; mixRender(); } },
+        h('div', { class: 'mp-name' }, pt.name),
+        h('div', { class: 'mp-time' }),
+        h('div', { class: 'mp-btns' }, step(-1), step(-0.1), step(0.1), step(1),
+          h('button', { type: 'button', title: 'Beluisteren vanaf hier', onclick: (e) => { e.stopPropagation(); mix.sel = pt.key; mixPlayFrom((mix.pts[pt.key] ?? mix.pts.cue_in) - pt.lead); } }, '▶'),
+          h('button', { type: 'button', title: 'Zet op de plek die nu speelt', onclick: (e) => { e.stopPropagation(); if (mix.audio && !mix.audio.paused) { mix.sel = pt.key; mixSetPoint(pt.key, mix.audio.currentTime); } } }, '⌖ hier'),
+          pt.optional ? h('button', { type: 'button', title: 'Geen begin van de zang (geen afteller)', onclick: (e) => { e.stopPropagation(); mix.pts[pt.key] = null; mixRender(); } }, '✕') : null));
+    }));
+  }
+  for (const el of box.children) {
+    el.classList.toggle('sel', el.dataset.key === mix.sel);
+    const v = mix.pts[el.dataset.key];
+    el.querySelector('.mp-time').textContent = v === null ? '—' : fmtPrecise(v);
+  }
+}
+
+function mixPlayFrom(t) {
+  if (!mix.audio || !mix.pts) return;
+  mix.audio.currentTime = Math.max(0, Math.min(mix.duration - 0.05, t));
+  mix.audio.play().catch((e) => { $('mix-msg').textContent = `Afspelen lukt niet: ${e.message}`; });
+  cancelAnimationFrame(mix.raf);
+  const tick = () => {
+    if (!mix.audio || mix.audio.paused) { mixRender(); return; }
+    // Stop at the end point, like on air.
+    if (mix.audio.currentTime >= mix.pts.cue_out) { mix.audio.pause(); mixRender(); return; }
+    mixRender();
+    mix.raf = requestAnimationFrame(tick);
+  };
+  mix.raf = requestAnimationFrame(tick);
+}
+function mixStop() {
+  cancelAnimationFrame(mix.raf);
+  if (mix.audio) mix.audio.pause();
+  mixRender();
+}
+
+function mixPointer(id) {
+  const c = $(id);
+  const timeAt = (e) => {
+    const r = c.getBoundingClientRect();
+    const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    if (id === 'mix-wave') return frac * mix.duration;
+    return mix.zoomFrom + frac * Math.min(MIX_ZOOM, mix.duration);
+  };
+  c.addEventListener('pointerdown', (e) => {
+    if (!mix.pts) return;
+    const t = timeAt(e);
+    if (id === 'mix-wave') {
+      // Grab the nearest marker if the click is close to one (10 px).
+      const r = c.getBoundingClientRect();
+      const near = MIX_POINTS.filter((pt) => mix.pts[pt.key] !== null).map((pt) => ({ key: pt.key, d: Math.abs(((mix.pts[pt.key] - t) / mix.duration) * r.width) }))
+        .sort((a, b) => a.d - b.d)[0];
+      if (near.d <= 10) mix.sel = near.key;
+    }
+    mix.drag = { canvas: id };
+    c.setPointerCapture(e.pointerId);
+    mixSetPoint(mix.sel, t);
+  });
+  c.addEventListener('pointermove', (e) => { if (mix.drag && mix.drag.canvas === id) mixSetPoint(mix.sel, timeAt(e)); });
+  const end = () => { if (mix.drag && mix.drag.canvas === id) { mix.drag = null; mixRender(); } };
+  c.addEventListener('pointerup', end);
+  c.addEventListener('pointercancel', end);
+}
+
+async function saveMix() {
+  const f = mix.file;
+  if (!f || !mix.pts) return;
+  const p = { ...mix.pts };
+  try {
+    const { file } = await api('PUT', `/api/files/${f.id}/cues`, { cue_in: p.cue_in, mix_out: p.mix_out, cue_out: p.cue_out, manual: true });
+    Object.assign(f, file);
+    if ((f.intro_end ?? null) !== p.intro_end) Object.assign(f, (await api('PUT', `/api/files/${f.id}/intro`, { intro_end: p.intro_end })).file);
+    // A player that already holds this track starts it at the new beginning.
+    for (const d of decks) if (d.file && d.file.id === f.id && d.state === 'cued') d.audio.currentTime = cueIn(f);
+    logEvent('INFO', `Mix aangepast: ${label(f)} (begin ${fmtPrecise(p.cue_in)}, mix ${fmtPrecise(p.mix_out)}, einde ${fmtPrecise(p.cue_out)}${p.intro_end === null ? '' : `, zang ${fmtPrecise(p.intro_end)}`})`);
+    status(`Mix opgeslagen: ${label(f)}`);
+    $('mixedit').close();
+    render();
+  } catch (e) { $('mix-msg').textContent = `Opslaan lukt niet: ${e.message}`; }
+}
+async function resetMix() {
+  const f = mix.file;
+  if (!f || !mix.url) return;
+  if (!confirm('De handmatige punten vergeten en het nummer opnieuw automatisch laten meten?')) return;
+  try {
+    const { file } = await api('DELETE', `/api/files/${f.id}/cues`);
+    Object.assign(f, file);
+    await analyse(f, await (await fetch(mix.url)).blob());
+    mix.pts = mixPointsFrom(f);
+    $('mix-msg').textContent = 'Opnieuw automatisch gemeten (al opgeslagen).';
+    logEvent('INFO', `Mix terug naar automatisch: ${label(f)}`);
+    mixRender(); render();
+  } catch (e) { $('mix-msg').textContent = `Lukt niet: ${e.message}`; }
+}
+
+function initMixEditor() {
+  mixPointer('mix-wave');
+  mixPointer('mix-zoom');
+  $('mix-stop').addEventListener('click', mixStop);
+  $('mix-save').addEventListener('click', saveMix);
+  $('mix-cancel').addEventListener('click', () => $('mixedit').close());
+  $('mix-auto').addEventListener('click', resetMix);
+  $('mixedit').addEventListener('close', () => { mixStop(); mix.file = null; });
+  window.addEventListener('resize', mixRender);
 }
 
 // ---------- jingle buttons ----------
@@ -1914,11 +2360,11 @@ function replaceSlot(index, id) {
   const f = S.files.get(id);
   logEvent('INFO', `Jingle-knop ${index + 1}: ${old ? old.title : '—'} → ${f ? f.title : id}`);
 }
-function renameSlotCategory(index) {
+async function renameSlotCategory(index) {
   const slot = cartSlots()[index];
   const f = slot && S.files.get(slot.id);
   if (!slot || !f) return;
-  const v = prompt('Categorie op deze knop (leeg = naam van de collectie)', slot.cat || '');
+  const v = await askText('Categorie op deze knop (leeg = naam van de collectie)', slot.cat || '');
   if (v === null) return;
   slot.cat = v.trim().slice(0, 30) || undefined;
   saveSettingsSoon(); renderCart();

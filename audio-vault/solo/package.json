@@ -1,0 +1,79 @@
+{
+  "name": "audio-onair-turbo-solo",
+  "productName": "Audio OnAir Turbo Solo",
+  "version": "2.24.1",
+  "description": "Audio OnAir Turbo Solo - studio and database in one program, no Docker",
+  "author": "Turbo FM",
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "prepare-server": "node prepare-server.js",
+    "dist": "node prepare-server.js && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "dotenv": "16.6.1",
+    "embedded-postgres": "16.16.0-beta.19",
+    "express": "4.22.3",
+    "ffmpeg-static": "^5.2.0",
+    "multer": "2.4.0",
+    "music-metadata": "7.14.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "electron": "^44.5.1",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "fm.turbo.audio-onair-solo",
+    "productName": "Audio OnAir Turbo Solo",
+    "copyright": "© 2026 Turbo FM",
+    "artifactName": "Audio-OnAir-Turbo-Solo-Setup-${version}.${ext}",
+    "asar": false,
+    "files": [
+      "main.js",
+      "core.js",
+      "preload.js",
+      "setup.html",
+      "starting.html",
+      "build/icon.png",
+      "build/icon.svg",
+      "package.json",
+      "server/src/**/*",
+      "server/public/**/*",
+      "server/package.json",
+      "node_modules/**/*"
+    ],
+    "directories": {
+      "buildResources": "build",
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "legalTrademarks": "Audio OnAir Turbo Solo"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerSidebar": "build/installerSidebar.bmp",
+      "uninstallerSidebar": "build/installerSidebar.bmp",
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Audio OnAir Turbo Solo",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}

@@ -118,6 +118,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('jingle op knop gezet', Boolean(slot) && (await slot.textContent()).includes('Jingle 1'));
   await slot.click();
   check('jingle speelt', await waitFor(async () => page.evaluate(() => S.cartPlayers.size === 1)));
+  // A jingle button dragged onto the playlist is planned there.
+  const before = await page.evaluate(() => S.playlist.filter((i) => S.files.get(i.id) && /Jingle 1/.test(S.files.get(i.id).title)).length);
+  await page.dragAndDrop('#cart button.slot', '#playlist');
+  check('jingle-knop naar playlist gesleept', await waitFor(async () => page.evaluate((b) => S.playlist.filter((i) => S.files.get(i.id) && /Jingle 1/.test(S.files.get(i.id).title)).length === b + 1, before)));
   results.push(['INFO', 'jingle stopt vanzelf: niet te meten zonder geluidskaart (omgeving)', '']); if (0) check('jingle stopt vanzelf', await waitFor(async () => page.evaluate(() => S.cartPlayers.size === 0), 8000),
     JSON.stringify(await page.evaluate(() => [...S.cartPlayers.values()].map((p) => ({ t: p.audio.currentTime, d: p.audio.duration, ended: p.audio.ended, paused: p.audio.paused })))));
 
@@ -161,7 +165,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     // missing audio file: the player skips it and goes on with the next track
     const fdk = new FormData();
     fdk.append('collection_id', String(muziek.id)); fdk.append('title', 'Kapot nummer');
-    fdk.append('file', new Blob([fs.readFileSync(path.join(AUDIO, 'track2.wav'))]), 'kapot.wav');
+    // (two extra bytes: exactly the same file would be refused as a duplicate)
+    fdk.append('file', new Blob([Buffer.concat([fs.readFileSync(path.join(AUDIO, 'track2.wav')), Buffer.alloc(2)])]), 'kapot.wav');
     const kapot = (await api('POST', '/api/files', fdk)).file;
     const key = (await pool.query('SELECT storage_key FROM audio_files WHERE id = $1', [kapot.id])).rows[0].storage_key;
     fs.rmSync(path.join(storageDir, 'files', key));
@@ -192,6 +197,54 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await page.evaluate((kid) => { S.playlist = []; const by = (t) => [...S.files.values()].find((f) => f.title === t).id; addToPlaylist([kid, by('Track 5')]); cueNext({ startWhenReady: true }); }, kapot.id);
     check('AUTO na fout: volgende start vanzelf', await waitFor(async () => (await nowTitle()) === 'Track 5', 8000), await nowTitle());
     await page.click('#btn-stop'); await sleep(500);
+    // mix editor (admin): move the beginning and the end, save; the studio uses it at once
+    const t1 = await page.evaluate(() => [...S.files.values()].find((f) => f.title === 'Track 1').id);
+    const scissors = await page.$$eval('#library .lib-row .lib-actions button', (b) => b.filter((x) => x.textContent === '✂').length);
+    check('mix-editor: ✂-knop direct in elke databaserij', scissors >= 6, String(scissors));
+    await page.click('#library .lib-row:has-text("Track 1") .lib-actions button:has-text("✂")');
+    check('mix-editor: golfvorm geladen', await waitFor(() => page.evaluate(() => Boolean(mix.pts)), 8000));
+    const before = await page.evaluate(() => mix.pts.cue_in);
+    await page.click('.mix-point[data-key=cue_in] button:has-text("+1")');
+    await page.click('.mix-point[data-key=cue_out]');
+    const wave = await page.locator('#mix-wave').boundingBox();
+    await page.mouse.click(wave.x + wave.width * 0.8, wave.y + wave.height / 2);
+    await sleep(300);
+    await page.screenshot({ path: path.join(OUT, 'studio-mix.png') });
+    await page.click('#mix-save'); await sleep(800);
+    const saved = await page.evaluate((id) => { const f = S.files.get(id); return { cue_in: f.cue_in, cue_out: f.cue_out, mix_out: f.mix_out, manual: f.cues_manual, open: $('mixedit').open }; }, t1);
+    const dur = 7;
+    check('mix-editor: begin en einde opgeslagen', Math.abs(saved.cue_in - (before + 1)) < 0.02 && Math.abs(saved.cue_out - dur * 0.8) < 0.1 && saved.mix_out <= saved.cue_out && saved.manual && !saved.open, JSON.stringify(saved));
+    const row = (await pool.query('SELECT cue_in, cues_manual FROM audio_files WHERE id = $1', [t1])).rows[0];
+    check('mix-editor: in de database, met de hand', Math.abs(Number(row.cue_in) - (before + 1)) < 0.02 && row.cues_manual, JSON.stringify(row));
+    await page.evaluate((id) => { S.playlist = []; addToPlaylist([id]); cueNext({ startWhenReady: true }); }, t1);
+    check('mix-editor: ✂ MIX-knop bij de speler', await page.isVisible('.deck .deck-mix'));
+    check('mix-editor: speelt vanaf het nieuwe begin', await waitFor(() => page.evaluate((b) => Boolean(S.live && S.live.audio.currentTime >= b - 0.05), before + 1), 8000));
+    await page.click('#btn-stop'); await sleep(500);
+    // talk-over: "🎤 ZANG" on the playing player marks where the vocals start; next time the studio counts down
+    const t2 = await page.evaluate(() => [...S.files.values()].find((f) => f.title === 'Track 2').id);
+    await page.evaluate((id) => { S.playlist = []; addToPlaylist([id]); cueNext({ startWhenReady: true }); }, t2);
+    await waitFor(() => page.evaluate(() => Boolean(S.live && S.live.audio.currentTime > 1.2)), 8000);
+    await page.click('.deck .deck-zang'); await sleep(600);
+    const marked = (await pool.query('SELECT intro_end FROM audio_files WHERE id = $1', [t2])).rows[0].intro_end;
+    check('ZANG-knop: begin van de zang opgeslagen', marked !== null && Number(marked) > 1, String(marked));
+    await page.click('#btn-stop'); await sleep(500);
+    await page.evaluate((id) => { S.files.get(id).intro_end = 4; S.playlist = []; addToPlaylist([id]); cueNext({ startWhenReady: true }); }, t2);
+    check('praat-afteller zichtbaar tijdens de intro', await waitFor(() => page.isVisible('#now-intro'), 6000));
+    const introText = await page.textContent('#now-intro-time');
+    await page.screenshot({ path: path.join(OUT, 'studio-intro.png') });
+    check('praat-afteller telt af tot de zang', /^0:0[1-4]$/.test(introText.trim()), introText);
+    check('praat-afteller weg na het begin van de zang', await waitFor(() => page.isHidden('#now-intro'), 7000));
+    await page.click('#btn-stop'); await sleep(500);
+    // indelen: right-click a track -> move to a new collection
+    await page.click('#library .lib-row:has-text("Track 3")', { button: 'right' });
+    await page.click('#slot-menu button:has-text("Verplaats naar collectie")');
+    await page.selectOption('dialog[open] select[name=to]', 'new');
+    await page.fill('dialog[open] input[name=name]', 'Polka klassiekers');
+    await page.screenshot({ path: path.join(OUT, 'studio-verplaats.png') });
+    await page.click('dialog[open] button[value=ok]'); await sleep(1200);
+    const movedTo = (await pool.query("SELECT c.name FROM audio_files f JOIN collections c ON c.id = f.collection_id WHERE f.title = 'Track 3'")).rows[0];
+    check('indelen: nummer naar nieuwe collectie', movedTo && movedTo.name === 'Polka klassiekers', JSON.stringify(movedTo));
+    check('indelen: collectie staat in de filterlijst', await page.$eval('#lib-collection', (s) => [...s.options].some((o) => o.textContent === 'Polka klassiekers')));
     // logged out: a clear warning, and the playlist is not skipped item by item
     await page.context().clearCookies();
     await page.evaluate(() => { blobCache.clear(); S.playlist = []; const by = (t) => [...S.files.values()].find((f) => f.title === t).id; addToPlaylist([by('Track 3'), by('Track 4')]); cueNext({ startWhenReady: true }); });
@@ -200,10 +253,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check('uitgelogd: playlist niet overgeslagen', skipped === 0, String(skipped));
     await page.screenshot({ path: path.join(OUT, 'studio-uitgelogd.png') });
   }
-  // Sharing a login: a customer is in the studio, someone else logs in with the same
-  // account (package Basis = 1 device) and the first studio says why it was logged out.
+  // Sharing a login: a customer limited to 1 device is in the studio, someone else logs in
+  // with the same account and the first studio says why it was logged out.
   {
     const inv = await api('POST', '/api/users', { name: 'Klant', email: 'klant@example.com', plan: 'basis' });
+    await api('PATCH', `/api/users/${inv.user.id}`, { max_devices: 1 }); // limit set by the admin
     await fetch(`${base}/api/invite/${inv.invite_url.split('#invite=')[1]}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'klant-wachtwoord' }) });
     const ctx2 = await browser.newContext();
     const p2 = await ctx2.newPage();

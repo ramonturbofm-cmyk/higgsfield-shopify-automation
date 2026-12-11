@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   push:
     branches: [audio-vault]
-    paths: ['audio-vault/desktop/**', 'audio-vault/src/**', 'audio-vault/public/**', 'audio-vault/Dockerfile', 'audio-vault/docker-compose*.yml', 'audio-vault/converter/**', 'audio-vault/src/convert-archive.js', '.github/workflows/desktop-windows.yml']
+    paths: ['audio-vault/desktop/**', 'audio-vault/src/**', 'audio-vault/public/**', 'audio-vault/Dockerfile', 'audio-vault/docker-compose*.yml', 'audio-vault/converter/**', 'audio-vault/solo/**', 'audio-vault/src/convert-archive.js', '.github/workflows/desktop-windows.yml']
 
 permissions:
   contents: write
@@ -92,3 +92,48 @@ jobs:
           done
           exit 1
 
+
+  # "Audio OnAir Turbo Solo": one program without Docker (built-in database, music
+  # played from its own folder). Same version and same release as the desktop app.
+  solo:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: audio-vault/solo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            audio-vault/solo/package-lock.json
+            audio-vault/package-lock.json
+      - name: Same version as the desktop app
+        shell: bash
+        run: npm pkg set version="$(node -p "require('../desktop/package.json').version")"
+      - run: npm ci
+      - run: npm run dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Audio-OnAir-Turbo-Solo-Setup
+          path: audio-vault/solo/dist/*.exe
+          if-no-files-found: error
+      - name: Publish on the updates page
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./audio-vault/desktop/package.json').version")
+          TAG="v$VERSION"
+          NOTES="Installeren: download Audio-OnAir-Turbo-Database-Setup-$VERSION.exe en start het, of klik in de studio op het ⬆-icoon. Instellingen, databases en muziek blijven staan."$'\n\n'"Laatste wijziging: $(git log -1 --format=%s)"
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" audio-vault/solo/dist/*.exe --clobber && exit 0
+            else
+              gh release create "$TAG" audio-vault/solo/dist/*.exe --target "${{ github.sha }}" --title "Audio OnAir Turbo Database $VERSION" --notes "$NOTES" --latest && exit 0
+            fi
+            sleep 10
+          done
+          exit 1

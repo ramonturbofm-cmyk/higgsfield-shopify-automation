@@ -69,6 +69,7 @@
 <div id="app"></div>
 <div class="player" id="player"><strong id="now-playing" class="grow" style="flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></strong><audio id="audio" controls></audio></div>
 
+<script src="ask.js"></script>
 <script>
 const $app = document.getElementById('app');
 const state = { me: null, tab: 'library', collections: [], files: [], selected: null, q: '', token: sessionStorage.getItem('av_token') };
@@ -93,7 +94,7 @@ async function api(method, url, body) {
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers['Content-Type'] = 'application/json'; }
   const res = await fetch(url, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Fout ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `Fout ${res.status}`), { status: res.status, data });
   return data;
 }
 
@@ -171,9 +172,9 @@ async function renderInvite(token) {
 // ---------- main shell ----------
 
 function renderMain() {
-  const tabs = [['library', 'Bibliotheek']];
+  const tabs = [['library', 'Bibliotheek'], ['station', 'Mijn station']];
   if (state.me.can_download) tabs.push(['connect', 'Koppelen (mAirList)']);
-  if (isAdmin()) tabs.push(['reports', '⚑ Meldingen & wensen'], ['users', 'Gebruikers'], ['activity', 'Activiteit']);
+  if (isAdmin()) tabs.push(['reports', '⚑ Meldingen & wensen'], ['import', 'Map importeren'], ['dupes', 'Dubbele nummers'], ['users', 'Gebruikers'], ['activity', 'Activiteit']);
   if (!tabs.some(([id]) => id === state.tab)) state.tab = 'library';
   const content = h('main');
   $app.replaceChildren(
@@ -183,7 +184,9 @@ function renderMain() {
       h('span', { class: 'muted' }, `${state.me.name} · ${roleLabel[state.me.role]}`),
       h('button', { class: 'btn small', onclick: async () => { await api('POST', '/api/logout'); sessionStorage.clear(); location.reload(); } }, 'Uitloggen')),
     content);
-  ({ library: renderLibrary, connect: renderConnect, users: renderUsers, activity: renderActivity, reports: renderReports })[state.tab](content);
+  clearInterval(state.poll);
+  ({ library: renderLibrary, station: renderStation, connect: renderConnect, users: renderUsers, activity: renderActivity, reports: renderReports,
+    import: renderImport, dupes: renderDupes })[state.tab](content);
 }
 
 // ---------- library ----------
@@ -208,7 +211,7 @@ async function renderLibrary(root) {
 
   const head = h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'margin:0' }, selected.name),
     isAdmin() ? h('button', { class: 'btn small', onclick: async () => {
-      const name = prompt('Nieuwe naam voor de collectie', selected.name);
+      const name = await askText('Nieuwe naam voor de collectie', selected.name);
       if (name) { try { await api('PATCH', `/api/collections/${selected.id}`, { name }); renderMain(); } catch (e) { alert(e.message); } }
     } }, 'Hernoemen') : null,
     isAdmin() ? h('button', { class: 'btn small danger', onclick: async () => {
@@ -216,6 +219,7 @@ async function renderLibrary(root) {
       try { await api('DELETE', `/api/collections/${selected.id}`); state.selected = null; renderMain(); } catch (e) { alert(e.message); }
     } }, 'Verwijderen') : null);
 
+  if (state.selColl !== selected.id) { state.sel = new Set(); state.selColl = selected.id; }
   const card = h('div', { class: 'card' }, head);
   if (isAdmin()) {
     const minPlan = h('select', { style: 'width:auto' }, [['', 'Alleen wie je aanvinkt'], ['basis', 'Basis, Standaard en Pro'], ['standaard', 'Standaard en Pro'], ['pro', 'Alleen Pro']]
@@ -228,8 +232,28 @@ async function renderLibrary(root) {
 
   const search = h('input', { placeholder: 'Zoek op titel, artiest of tag…', value: state.q });
   const tableHolder = h('div', { class: 'table-wrap' });
+  // Selection bar: move the ticked tracks to another collection ("indelen").
+  const selBar = h('div', { class: 'row hidden', style: 'gap:8px;margin:8px 0;padding:8px 10px;border:1px solid var(--accent);border-radius:8px' });
+  const renderSel = () => {
+    selBar.classList.toggle('hidden', !state.sel.size);
+    selBar.replaceChildren(h('b', { class: 'grow' }, `${state.sel.size} geselecteerd`),
+      h('button', { class: 'btn small primary', onclick: async () => {
+        const r = await moveToCollection([...state.sel], selected.id);
+        if (r) { state.sel.clear(); renderMain(); }
+      } }, '📁 Verplaats naar collectie…'),
+      selected.can_upload ? h('button', { class: 'btn small danger', onclick: async () => {
+        const n = state.sel.size;
+        if (!confirm(`${n} ${n === 1 ? 'nummer' : 'nummers'} uit de database verwijderen?\n\nMuziek uit de muziekmap blijft op de schijf staan, maar komt niet vanzelf terug in de database.`)) return;
+        try {
+          const { deleted } = await api('POST', '/api/files/delete', { ids: [...state.sel] });
+          state.sel.clear(); renderMain();
+          alert(`${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd.`);
+        } catch (e) { alert(e.message); }
+      } }, '🗑 Verwijderen') : null,
+      h('button', { class: 'btn small', onclick: () => { state.sel.clear(); loadFiles(); } }, 'Selectie opheffen'));
+  };
   search.addEventListener('input', () => { state.q = search.value; clearTimeout(search.t); search.t = setTimeout(loadFiles, 250); });
-  card.append(h('div', { style: 'margin:14px 0 6px' }, search), tableHolder);
+  card.append(h('div', { style: 'margin:14px 0 6px' }, search), selBar, tableHolder);
   body.append(card);
 
   async function loadFiles() {
@@ -237,12 +261,19 @@ async function renderLibrary(root) {
     if (state.q) params.set('q', state.q);
     params.set('limit', '500');
     const { files, total } = await api('GET', `/api/files?${params}`);
+    renderSel();
     if (!files.length) { tableHolder.replaceChildren(h('p', { class: 'muted' }, state.q ? 'Niets gevonden.' : 'Nog geen bestanden in deze collectie.')); return; }
+    const pick = selected.can_upload;
+    const tick = (f) => h('input', { type: 'checkbox', checked: state.sel.has(f.id), title: 'Selecteren (verplaatsen of verwijderen)', style: 'width:auto',
+      onchange: (e) => { if (e.target.checked) state.sel.add(f.id); else state.sel.delete(f.id); renderSel(); allBox.checked = files.every((x) => state.sel.has(x.id)); } });
+    const allBox = h('input', { type: 'checkbox', title: 'Alles in deze lijst selecteren', style: 'width:auto', checked: files.every((x) => state.sel.has(x.id)),
+      onchange: (e) => { for (const f of files) { if (e.target.checked) state.sel.add(f.id); else state.sel.delete(f.id); } loadFiles(); } });
     tableHolder.replaceChildren(
       total > files.length ? h('p', { class: 'muted' }, `De nieuwste ${files.length} van ${total.toLocaleString('nl-NL')} bestanden. Zoek om een bepaald nummer te vinden.`) : '',
       h('table', {},
-      h('tr', {}, h('th', {}, ''), h('th', {}, 'Titel'), h('th', {}, 'Artiest'), h('th', {}, 'Duur'), h('th', {}, 'Grootte'), h('th', {}, '')),
+      h('tr', {}, pick ? h('th', {}, allBox) : null, h('th', {}, ''), h('th', {}, 'Titel'), h('th', {}, 'Artiest'), h('th', {}, 'Duur'), h('th', {}, 'Grootte'), h('th', {}, '')),
       files.map((f) => h('tr', {},
+        pick ? h('td', {}, tick(f)) : null,
         h('td', {}, h('button', { class: 'btn small', title: 'Afspelen', onclick: () => play(f) }, '▶')),
         h('td', {}, f.title, f.tags.length ? h('div', {}, f.tags.map((t) => h('span', { class: 'chip', style: 'margin-right:4px' }, t))) : null),
         h('td', {}, f.artist || h('span', { class: 'muted' }, '–')),
@@ -264,20 +295,32 @@ function uploadBox(collection) {
   const input = h('input', { type: 'file', multiple: true, accept: 'audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg,.opus,.aif,.aiff,.wma,.mp2,.mpeg,.mpg,.mpga', class: 'hidden' });
   const drop = h('div', { class: 'drop', onclick: () => input.click() }, 'Sleep audiobestanden hierheen of klik om te kiezen');
   async function send(files) {
-    let done = 0, failed = [];
+    let done = 0; let replaced = 0; const failed = []; const dupes = [];
     for (const file of files) {
       status.textContent = `Uploaden ${done + 1}/${files.length}: ${file.name}…`;
       const fd = new FormData(); fd.append('collection_id', collection.id); fd.append('file', file);
-      try { await api('POST', '/api/files', fd); } catch (e) { failed.push(`${file.name}: ${e.message}`); }
+      try { replaced += (await api('POST', '/api/files', fd)).replaced || 0; } catch (e) {
+        if (e.status === 409 && e.data && e.data.duplicate) dupes.push(`${file.name} → ${e.message}`);
+        else failed.push(`${file.name}: ${e.message}`);
+      }
       done++;
     }
     renderMain();
-    if (failed.length) alert(`Niet gelukt:\n${failed.join('\n')}`);
+    const parts = [];
+    if (dupes.length) parts.push(`${dupes.length} dubbele overgeslagen (stonden er al in):\n${dupes.join('\n')}`);
+    if (replaced) parts.push(`${replaced} oudere/slechtere versie(s) vervangen door de nieuwe upload.`);
+    if (failed.length) parts.push(`Niet gelukt:\n${failed.join('\n')}`);
+    if (parts.length) alert(parts.join('\n\n'));
   }
   input.addEventListener('change', () => send([...input.files]));
   drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
-  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); send([...e.dataTransfer.files]); });
+  // The owner may drop a whole folder: all audio inside it (subfolders too) goes into this collection.
+  drop.addEventListener('drop', async (e) => {
+    e.preventDefault(); drop.classList.remove('over');
+    if (state.me.role !== 'owner') { send([...e.dataTransfer.files]); return; }
+    send((await filesFromDrop(e.dataTransfer)).map((i) => i.file).filter((f) => AUDIO_EXT.test(f.name)));
+  });
   return h('div', { style: 'margin-top:14px' }, drop, input, status,
     h('div', { class: 'muted' }, 'Titel, artiest en duur worden automatisch uit de tags van het bestand gelezen.'));
 }
@@ -290,11 +333,41 @@ function play(f) {
 }
 
 async function editFile(f) {
-  const title = prompt('Titel', f.title); if (title === null) return;
-  const artist = prompt('Artiest', f.artist); if (artist === null) return;
-  const tags = prompt('Tags (komma-gescheiden)', f.tags.join(', ')); if (tags === null) return;
-  await api('PATCH', `/api/files/${f.id}`, { title, artist, tags: tags.split(',').map((t) => t.trim()).filter(Boolean) });
+  const cols = (state.collections || []).filter((c) => c.can_upload || c.id === f.collection_id);
+  const v = await askForm('Nummer bewerken', [
+    { name: 'title', label: 'Titel', value: f.title },
+    { name: 'artist', label: 'Artiest', value: f.artist },
+    { name: 'tags', label: 'Tags (komma-gescheiden)', value: f.tags.join(', ') },
+    { name: 'collection', label: 'Collectie', type: 'select', options: cols.map((c) => [String(c.id), c.name]), value: String(f.collection_id) },
+  ]);
+  if (!v) return;
+  const body = { title: v.title, artist: v.artist, tags: v.tags.split(',').map((t) => t.trim()).filter(Boolean) };
+  if (Number(v.collection) !== f.collection_id) body.collection_id = Number(v.collection);
+  try {
+    await api('PATCH', `/api/files/${f.id}`, body);
+  } catch (e) { alert(e.message); return; }
   renderMain();
+}
+
+// Move tracks to another (or a new) collection. Resolves with { moved, to } or false.
+async function moveToCollection(ids, fromId) {
+  const options = (state.collections || []).filter((c) => c.can_upload && c.id !== fromId).map((c) => [String(c.id), `${c.name} (${c.file_count})`]);
+  if (isAdmin()) options.push(['new', '+ Nieuwe collectie…']);
+  if (!options.length) { alert('Er is geen andere collectie waar je in mag zetten.'); return false; }
+  const v = await askForm(`${ids.length} ${ids.length === 1 ? 'nummer' : 'nummers'} verplaatsen`, [
+    { name: 'to', label: 'Naar collectie', type: 'select', options, value: options[0][0] },
+    { name: 'name', label: 'Naam van de nieuwe collectie', showIf: 'to=new', placeholder: 'bijv. Frits Stein' },
+  ], { ok: 'Verplaatsen' });
+  if (!v) return false;
+  try {
+    let to = Number(v.to);
+    if (v.to === 'new') {
+      if (!v.name.trim()) { alert('Vul een naam in voor de nieuwe collectie.'); return false; }
+      to = (await api('POST', '/api/collections', { name: v.name.trim() })).collection.id;
+    }
+    const r = await api('PUT', '/api/files/move', { ids, collection_id: to });
+    return { moved: r.moved, to };
+  } catch (e) { alert(e.message); return false; }
 }
 
 // ---------- connect (mAirList etc.) ----------
@@ -358,7 +431,7 @@ const dateNl = (iso) => new Date(iso).toLocaleDateString('nl-NL', { day: 'numeri
 function deviceEditor(u) {
   const box = h('div', { style: 'margin-top:10px' });
   const sel = h('select', { style: 'width:auto' },
-    h('option', { value: '' }, `Volgens pakket (${u.plan ? PLAN_LABELS[u.plan] : 'geen pakket'}: ${u.max_devices ? '' : u.device_limit})`),
+    h('option', { value: '' }, 'Onbeperkt (standaard)'),
     [1, 2, 3, 5].map((n) => h('option', { value: String(n) }, `${n} ${n === 1 ? 'apparaat' : 'apparaten'}`)));
   sel.value = u.max_devices ? String(u.max_devices) : '';
   sel.addEventListener('change', async () => { await api('PATCH', `/api/users/${u.id}`, { max_devices: sel.value ? Number(sel.value) : null }); renderMain(); });
@@ -467,6 +540,351 @@ function accessEditor(user, collections) {
     boxes.map((b) => [h('span', {}, b.c.name), b.read, b.up])), saved);
 }
 
+// ---------- my station (everyone) ----------
+// Your own station code: the link TurboMPX (RDS) or a website reads, and what this
+// server has on air for you right now — so you can see the studio really reports here.
+async function renderStation(root) {
+  const info = await api('GET', '/api/me/station-link');
+  const ago = (iso) => {
+    const min = Math.round((Date.now() - new Date(iso)) / 60000);
+    return min < 1 ? 'zojuist' : min < 60 ? `${min} min geleden` : new Date(iso).toLocaleString('nl-NL');
+  };
+  const np = info.now_playing;
+  root.append(h('div', { class: 'card' }, h('h2', {}, 'Mijn station'),
+    h('p', { class: 'muted' }, 'Wat je in de studio afspeelt, wordt automatisch gemeld bij jouw eigen station. Geef deze link aan je RDS-encoder (bijv. TurboMPX) of je website:'),
+    h('label', {}, 'Nu-op-de-radio-link (voor RDS / TurboMPX)'), copyField(info.now_playing_url),
+    h('label', {}, 'Pagina "Nu op de radio" (voor een scherm of je website)'), copyField(info.page_url),
+    h('label', {}, 'Jouw stationcode'), copyField(info.station_key),
+    h('h3', {}, 'Wat deze server nu van jouw station weet'),
+    np ? h('p', {}, h('strong', {}, np.artist ? `${np.artist} – ${np.title}` : np.title), h('span', { class: 'muted' }, ` · gestart ${ago(np.started_at)}`))
+      : h('p', { class: 'muted' }, 'Er staat nu niets op de radio.'),
+    h('p', { class: 'muted' }, info.last_report_at ? `Laatste melding van de studio: ${ago(info.last_report_at)}.` : 'De studio heeft nog niets gemeld.',
+      ' Klopt dit niet met wat er echt speelt? Controleer dan of je studio op ', h('code', {}, location.host), ' draait en ingelogd is als ', h('strong', {}, state.me.email), '.')));
+  root.append(h('div', { class: 'card' }, h('h2', {}, 'Inloggen op meerdere plekken'),
+    h('p', { class: 'muted' }, 'Je mag tegelijk ingelogd zijn in de studio, de Windows-app, je browser en je telefoon. Inloggen op de ene plek logt je nergens anders uit. Alleen een nieuw wachtwoord of de knop hieronder doet dat.'),
+    h('button', { class: 'btn danger', onclick: async () => {
+      if (!confirm('Overal uitloggen, behalve hier? Een studio die ergens anders openstaat, moet dan opnieuw inloggen (wat speelt, speelt door).')) return;
+      await api('POST', '/api/me/logout-everywhere'); alert('Je bent op alle andere plekken uitgelogd.');
+    } }, 'Overal uitloggen (behalve hier)')));
+}
+
+// ---------- uploading whole folders from this computer ----------
+const AUDIO_EXT = /\.(mp3|wav|flac|aac|m4a|ogg|opus|aif|aiff|wma|mp2|mpeg|mpg|mpga)$/i;
+
+// Files (with their path) from a drag & drop that may hold folders: [{ file, path }].
+async function filesFromDrop(dt) {
+  const out = [];
+  const readAll = (reader) => new Promise((resolve) => {
+    const all = [];
+    const next = () => reader.readEntries((batch) => { if (!batch.length) resolve(all); else { all.push(...batch); next(); } }, () => resolve(all));
+    next();
+  });
+  async function walk(entry, prefix) {
+    if (entry.isFile) {
+      const file = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+      if (file) out.push({ file, path: prefix + file.name });
+    } else if (entry.isDirectory) {
+      for (const child of await readAll(entry.createReader())) await walk(child, `${prefix}${entry.name}/`);
+    }
+  }
+  const entries = [...(dt.items || [])].map((i) => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null)).filter(Boolean);
+  if (!entries.length) return [...dt.files].map((file) => ({ file, path: file.name }));
+  for (const e of entries) await walk(e, '');
+  return out;
+}
+
+// SHA-256 like the server computes it (skipped for very large files or without crypto.subtle).
+async function sha256(file) {
+  if (!(window.crypto && crypto.subtle) || file.size > 300e6) return null;
+  try {
+    const buf = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } catch { return null; }
+}
+
+// Owner only: drag folders from this PC; every top folder becomes a collection (an
+// existing one with that name is reused). Files already in the database are skipped
+// before sending, so stopping and starting again only sends what is missing.
+function folderUploadCard() {
+  const state2 = { running: false, stop: false };
+  const bar = h('div', { style: 'height:100%;width:0;background:var(--accent)' });
+  const progress = h('div', { style: 'height:10px;background:var(--chip);border-radius:99px;overflow:hidden;margin:10px 0', class: 'hidden' }, bar);
+  const line = h('p', {});
+  const now = h('p', { class: 'muted', style: 'word-break:break-all' });
+  const fails = h('div');
+  const stopBtn = h('button', { class: 'btn danger hidden', onclick: () => { state2.stop = true; stopBtn.textContent = 'Stoppen na dit bestand…'; } }, 'Stoppen');
+  const input = h('input', { type: 'file', multiple: true, webkitdirectory: true, class: 'hidden' });
+  const drop = h('div', { class: 'drop', onclick: () => !state2.running && input.click() },
+    h('strong', {}, 'Sleep mappen van deze pc hierheen'), h('br'), 'of klik om een map te kiezen. Elke map wordt een collectie met dezelfde naam.');
+  const leave = (e) => { if (state2.running) { e.preventDefault(); e.returnValue = ''; } };
+
+  async function run(items) {
+    if (state2.running) return;
+    const audio = items.filter((i) => AUDIO_EXT.test(i.file.name));
+    const skippedOther = items.length - audio.length;
+    const loose = audio.filter((i) => !i.path.includes('/'));
+    if (loose.length && !confirm(`${loose.length} losse bestanden (niet in een map) gaan naar de collectie "Losse uploads". Doorgaan?`)) return;
+    const tops = [...new Set(audio.map((i) => (i.path.includes('/') ? i.path.split('/')[0] : 'Losse uploads')))];
+    if (!audio.length) { alert('Geen audiobestanden gevonden in wat je hebt gesleept.'); return; }
+    if (!confirm(`${audio.length.toLocaleString('nl-NL')} audiobestanden uploaden naar ${tops.length} collectie(s):\n${tops.join('\n')}\n\nLaat deze pc en de app aan tot het klaar is.`)) return;
+
+    state2.running = true; state2.stop = false;
+    window.addEventListener('beforeunload', leave);
+    progress.classList.remove('hidden'); stopBtn.classList.remove('hidden'); stopBtn.textContent = 'Stoppen';
+    fails.replaceChildren();
+    const c = { done: 0, added: 0, dupes: 0, failed: 0, replaced: 0 };
+    const failedList = [];
+    const show = () => {
+      bar.style.width = `${Math.floor((c.done / audio.length) * 100)}%`;
+      line.textContent = `${c.done.toLocaleString('nl-NL')} van ${audio.length.toLocaleString('nl-NL')} · ${c.added} toegevoegd · ${c.dupes} dubbel overgeslagen${c.replaced ? ` · ${c.replaced} slechtere versie vervangen` : ''} · ${c.failed} mislukt${skippedOther ? ` · ${skippedOther} andere bestanden genegeerd` : ''}`;
+    };
+    try {
+      // Collections: reuse by name, create when missing.
+      const cols = new Map((await api('GET', '/api/collections')).collections.map((x) => [x.name.toLowerCase(), x.id]));
+      for (const name of tops) {
+        if (!cols.has(name.toLowerCase())) {
+          const clean = name.replace(/[\\/]/g, '_').slice(0, 120);
+          try { cols.set(name.toLowerCase(), (await api('POST', '/api/collections', { name: clean })).collection.id); } catch (e) {
+            cols.set(name.toLowerCase(), (await api('GET', '/api/collections')).collections.find((x) => x.name.toLowerCase() === clean.toLowerCase()).id);
+          }
+        }
+      }
+      let next = 0;
+      const one = async (item) => {
+        const top = item.path.includes('/') ? item.path.split('/')[0] : 'Losse uploads';
+        now.textContent = `Nu: ${item.path}`;
+        try {
+          const hash = await sha256(item.file);
+          if (hash && (await api('POST', '/api/files/known', { hashes: [hash] })).known.length) { c.dupes++; return; }
+          const fd = new FormData(); fd.append('collection_id', String(cols.get(top.toLowerCase()))); fd.append('file', item.file, item.file.name);
+          let r;
+          for (let attempt = 1; ; attempt++) { // a short network hiccup at night: try again
+            try { r = await api('POST', '/api/files', fd); break; } catch (e) {
+              if (e.status || attempt >= 3) throw e;
+              await new Promise((ok) => setTimeout(ok, 5000 * attempt));
+            }
+          }
+          c.added++; c.replaced += r.replaced || 0;
+        } catch (e) {
+          if (e.status === 409) c.dupes++;
+          else { c.failed++; failedList.push(`${item.path}: ${e.message}`); }
+        } finally { c.done++; show(); }
+      };
+      const worker = async () => { while (next < audio.length && !state2.stop) await one(audio[next++]); };
+      show();
+      await Promise.all([worker(), worker()]);
+    } catch (e) { failedList.push(e.message); } finally {
+      state2.running = false;
+      window.removeEventListener('beforeunload', leave);
+      stopBtn.classList.add('hidden');
+      now.textContent = state2.stop ? 'Gestopt. Sleep dezelfde mappen opnieuw om verder te gaan: wat er al in staat, wordt overgeslagen.' : 'Klaar.';
+      if (failedList.length) fails.replaceChildren(h('h3', {}, `Mislukt (${failedList.length})`), h('div', { style: 'max-height:240px;overflow:auto;font-size:13px' }, failedList.map((f) => h('div', { style: 'word-break:break-all' }, f))));
+    }
+  }
+  input.addEventListener('change', () => run([...input.files].map((file) => ({ file, path: file.webkitRelativePath || file.name }))));
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', async (e) => { e.preventDefault(); drop.classList.remove('over'); if (!state2.running) run(await filesFromDrop(e.dataTransfer)); });
+  return h('div', { class: 'card' }, h('h2', {}, 'Mappen uploaden vanaf deze pc'),
+    h('p', { class: 'muted' }, 'Voor muziek die op je eigen computer staat. Sleep een of meer mappen in het vak (submappen gaan mee). Alleen audio wordt verstuurd; nummers die er al in staan worden overgeslagen. Dit loopt via de app: laat deze pc aan tot het klaar is. Stoppen en later opnieuw slepen kan; dan gaat hij verder waar hij was.'),
+    drop, input, progress, line, now, h('div', { class: 'row' }, stopBtn), fails);
+}
+
+// ---------- folder import (owner/admins) ----------
+const IMPORT_STATUS = { scanning: 'bestanden zoeken…', running: 'bezig met importeren', paused: 'gepauzeerd', done: 'klaar', cancelled: 'gestopt', error: 'fout' };
+async function renderImport(root) {
+  const data = await api('GET', '/api/import/folders');
+  const active = data.jobs.find((j) => ['scanning', 'running', 'paused'].includes(j.status));
+  const card = h('div', { class: 'card' }, h('h2', {}, 'Map importeren'));
+  root.append(card);
+  if (!data.available) {
+    card.append(h('p', {}, 'De importmap is niet gevonden op de server.'),
+      h('p', { class: 'muted' }, 'Docker op Windows: zet je muziek in ', h('code', {}, 'C:\\AudioOnAir\\importmap'), ' (één submap per collectie) en start de server opnieuw met de nieuwste docker-compose.yml.'));
+  } else if (active) {
+    card.append(h('p', { class: 'muted' }, 'Er loopt een import. Je kunt dit scherm gerust sluiten; de import gaat op de server door, ook na een herstart.'));
+  } else {
+    const boxes = data.folders.map((name) => ({ name, box: h('input', { type: 'checkbox', style: 'width:auto' }) }));
+    const err = h('div', { class: 'error' });
+    card.append(
+      h('p', { class: 'muted' }, 'Kies welke mappen uit de importmap (', h('code', {}, 'C:\\AudioOnAir\\importmap'), ') erin moeten. Elke map wordt een collectie met dezelfde naam (bestaat die al, dan komt de muziek erbij). Submappen worden meegenomen. Alleen audio wordt geïmporteerd; foto\'s en andere bestanden worden overgeslagen, net als nummers die er al in staan.'),
+      data.folders.length ? h('div', { style: 'display:grid;gap:6px;margin:10px 0' }, boxes.map((b) => h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text);font-size:15px;margin:0' }, b.box, '📁 ', b.name)))
+        : h('p', {}, 'De importmap is leeg. Zet er eerst mappen met muziek in.'),
+      data.folders.length ? h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: () => boxes.forEach((b) => { b.box.checked = true; }) }, 'Alles aanvinken'),
+        h('button', { class: 'btn primary', onclick: async () => {
+          const folders = boxes.filter((b) => b.box.checked).map((b) => b.name);
+          if (!folders.length) { err.textContent = 'Vink minstens één map aan.'; return; }
+          if (!confirm(`${folders.length} map(pen) importeren?\n\n${folders.join('\n')}`)) return;
+          try { await api('POST', '/api/import/jobs', { folders }); renderMain(); } catch (e) { err.textContent = e.message; }
+        } }, 'Importeren starten')) : null, err);
+  }
+  if (isAdmin()) root.append(folderUploadCard()); // owner and admins
+  for (const job of data.jobs) root.append(importJobCard(job));
+  if (active) state.poll = setInterval(async () => {
+    if (state.tab !== 'import') { clearInterval(state.poll); return; }
+    try {
+      const { job } = await api('GET', `/api/import/jobs/${active.id}`);
+      const old = document.getElementById(`job-${job.id}`);
+      if (old) old.replaceWith(importJobCard(job));
+      if (!['scanning', 'running', 'paused'].includes(job.status)) { clearInterval(state.poll); renderMain(); }
+    } catch { /* try again next time */ }
+  }, 3000);
+}
+
+function importJobCard(job) {
+  const c = job.counts;
+  const pct = c.total ? Math.floor((c.processed / c.total) * 100) : 0;
+  const act = (action, label, cls = '') => h('button', { class: `btn small ${cls}`, onclick: async () => {
+    if (action === 'cancel' && !confirm('Import stoppen? Wat al is geïmporteerd blijft staan.')) return;
+    try { await api('POST', `/api/import/jobs/${job.id}/${action}`); renderMain(); } catch (e) { alert(e.message); }
+  } }, label);
+  const list = h('div');
+  const show = (which, label) => h('button', { class: 'btn small', onclick: async () => {
+    const { items } = await api('GET', `/api/import/jobs/${job.id}/items?status=${which}`);
+    list.replaceChildren(h('h3', {}, `${label} (${items.length}${items.length >= 2000 ? '+' : ''})`),
+      items.length ? h('div', { class: 'table-wrap', style: 'max-height:360px;overflow:auto' }, h('table', {},
+        items.map((i) => h('tr', {}, h('td', { style: 'word-break:break-all' }, i.path),
+          h('td', { class: 'muted' }, i.error || (i.title ? `${i.artist ? `${i.artist} – ` : ''}${i.title}` : '')))))) : h('p', { class: 'muted' }, 'Geen.'));
+  } }, label);
+  const busy = job.status === 'scanning' || job.status === 'running';
+  return h('div', { class: 'card', id: `job-${job.id}` },
+    h('div', { class: 'row' }, h('strong', { class: 'grow' }, `Import ${new Date(job.created_at).toLocaleString('nl-NL')}: ${job.folders.join(', ')}`),
+      h('span', { class: 'chip' }, IMPORT_STATUS[job.status] || job.status)),
+    job.status === 'scanning'
+      ? h('p', {}, `Bestanden zoeken… ${c.total.toLocaleString('nl-NL')} audiobestanden gevonden.`)
+      : [h('div', { style: 'height:10px;background:var(--chip);border-radius:99px;overflow:hidden;margin:10px 0' },
+        h('div', { style: `height:100%;width:${pct}%;background:var(--accent)` })),
+      h('p', {}, `${c.processed.toLocaleString('nl-NL')} van ${c.total.toLocaleString('nl-NL')} bestanden (${pct}%) · `,
+        h('strong', {}, `${c.added.toLocaleString('nl-NL')} toegevoegd`), ` · ${c.duplicate.toLocaleString('nl-NL')} dubbel overgeslagen · ${c.known.toLocaleString('nl-NL')} stonden er al in · `,
+        h('span', { class: c.failed ? 'error' : '' }, `${c.failed.toLocaleString('nl-NL')} mislukt`),
+        job.ignored ? ` · ${job.ignored.toLocaleString('nl-NL')} andere bestanden (foto's e.d.) genegeerd` : '')],
+    job.status === 'running' && job.per_minute ? h('p', { class: 'muted' }, `Ongeveer ${job.per_minute} bestanden per minuut${job.eta_minutes ? `, nog ca. ${job.eta_minutes >= 120 ? `${Math.round(job.eta_minutes / 60)} uur` : `${job.eta_minutes} minuten`}` : ''}.`) : null,
+    job.current && job.current.length ? h('p', { class: 'muted', style: 'word-break:break-all' }, `Nu: ${job.current.join(' · ')}`) : null,
+    job.message ? h('p', { class: 'error' }, job.message) : null,
+    h('div', { class: 'row' },
+      busy ? act('pause', 'Pauzeren') : null,
+      job.status === 'paused' ? act('resume', 'Verder gaan', 'primary') : null,
+      busy || job.status === 'paused' ? act('cancel', 'Stoppen', 'danger') : null,
+      c.failed && !busy && job.status !== 'paused' ? act('retry', 'Mislukte opnieuw proberen') : null,
+      c.failed ? show('failed', 'Mislukte bestanden') : null,
+      c.duplicate ? show('duplicate', 'Dubbele bestanden') : null),
+    list);
+}
+
+// ---------- duplicates (owner/admins) ----------
+async function renderDupes(root) {
+  const method = state.dupeMethod || 'hash';
+  const card = h('div', { class: 'card' }, h('h2', {}, 'Dubbele nummers zoeken'),
+    h('p', { class: 'muted' }, 'Eerst zie je wat er dubbel is; er wordt pas iets verwijderd als je op de knop drukt en bevestigt. Playlists, jingleknoppen, uurklokken en het nonstop-filter gaan daarna naar het exemplaar dat blijft.'),
+    h('div', { class: 'row' },
+      h('button', { class: `btn ${method === 'hash' ? 'primary' : ''}`, onclick: () => { state.dupeMethod = 'hash'; renderMain(); } }, 'Precies hetzelfde bestand'),
+      h('button', { class: `btn ${method === 'meta' ? 'primary' : ''}`, onclick: () => { state.dupeMethod = 'meta'; renderMain(); } }, 'Zelfde titel + artiest + lengte (±2 s)')),
+    h('p', { class: 'muted' }, 'Zoeken…'));
+  root.append(card);
+  const fmtGb = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1).replace('.', ',')} GB` : `${Math.round(b / 1e6)} MB`);
+  const methodLabel = method === 'hash' ? 'precies hetzelfde bestand' : 'zelfde titel + artiest + lengte (±2 s)';
+
+  // Everything at once: the best copy of every group stays.
+  const allErr = h('div', { class: 'error' });
+  const allBtn = h('button', { class: 'btn', style: 'color:#fff;background:var(--danger);border-color:var(--danger)', onclick: async () => {
+    allErr.textContent = ''; allBtn.disabled = true; allBtn.textContent = 'Tellen…';
+    try {
+      const plan = await api('POST', '/api/duplicates/remove-all', { method, dry_run: true });
+      if (!plan.copies) { alert('Er zijn geen dubbele nummers (meer) gevonden.'); return; }
+      if (!confirm(`Er worden ${plan.copies.toLocaleString('nl-NL')} kopieën verwijderd, ${fmtGb(plan.bytes)} vrij.\n\nManier: ${methodLabel}.\nVan elk nummer blijft de beste versie staan; de laagste kwaliteit gaat eruit (verliesvrij / hoogste bitrate / grootste bestand, dan de meeste tags, dan de oudste). Playlists, uurklokken, nonstop, favorieten en meldingen gaan naar die versie.\n\nDoorgaan?`)) return;
+      allBtn.textContent = 'Bezig met opruimen… (dit kan even duren)';
+      const done = await api('POST', '/api/duplicates/remove-all', { method });
+      alert(`Klaar: ${done.removed.toLocaleString('nl-NL')} kopieën verwijderd uit ${done.groups.toLocaleString('nl-NL')} nummers, ${fmtGb(done.bytes)} vrijgemaakt.\nAlles staat in het logboek onderaan deze pagina.`);
+      renderMain();
+    } catch (e) { allErr.textContent = e.message; } finally { allBtn.disabled = false; allBtn.textContent = 'Alle dubbele verwijderen'; }
+  } }, 'Alle dubbele verwijderen');
+
+  const auto = h('select', { style: 'width:auto' }, [['all', 'Aan: zelfde bestand én zelfde titel + artiest + lengte'], ['hash', 'Aan: alleen precies hetzelfde bestand'], ['off', 'Uit']].map(([v, l]) => h('option', { value: v }, l)));
+  const lastRun = h('p', { class: 'muted', style: 'margin:6px 0 0' });
+  api('GET', '/api/duplicates/settings').then((r) => {
+    auto.value = r.after_import;
+    const l = r.last_run;
+    lastRun.textContent = l ? `Laatste automatische ronde (${l.trigger}): ${new Date(l.at).toLocaleString('nl-NL')} — ${l.removed.toLocaleString('nl-NL')} kopieën verwijderd, ${fmtGb(l.bytes)} vrij.` : 'Nog geen automatische ronde gedraaid (de eerste volgt kort na het opstarten).';
+  }).catch(() => {});
+  auto.addEventListener('change', async () => {
+    await api('PUT', '/api/duplicates/settings', { after_import: auto.value });
+  });
+  card.append(h('div', { style: 'border:1px solid var(--line);border-radius:8px;padding:12px;margin:10px 0' },
+    h('div', { class: 'row' }, h('strong', {}, 'Automatisch opruimen:'), auto),
+    h('p', { class: 'muted', style: 'margin:6px 0 0' }, 'Bij uploaden, na elke import en elke nacht rond 4:00. Alleen binnen dezelfde collectie (klanten houden zo hun eigen collecties); de beste versie blijft. Verwijderde bestanden blijven nog 30 dagen in de prullenbak op de server (map data/audio/prullenbak).'),
+    lastRun,
+    h('div', { class: 'row', style: 'margin-top:12px' }, allBtn, h('span', { class: 'muted grow' }, `Met de hand, ook tussen collecties: ruimt alle groepen hieronder op (${methodLabel}). Je krijgt eerst te zien hoeveel.`)), allErr));
+
+  const data = await api('GET', `/api/duplicates?method=${method}`);
+  card.lastChild.previousSibling.remove();
+  if (method === 'hash' && data.hash_todo) card.append(h('p', { class: 'muted' }, `Let op: van ${data.hash_todo.toLocaleString('nl-NL')} van de ${data.total_files.toLocaleString('nl-NL')} bestanden wordt de vingerafdruk nog op de achtergrond berekend. Kom later terug voor de volledige lijst.`));
+  if (method === 'meta') card.append(h('p', { class: 'muted' }, 'Dit vindt ook een WAV en een MP3 van hetzelfde nummer. Luister bij twijfel even: het kan ook een andere versie zijn (live, remix) met toevallig dezelfde naam en lengte.'));
+  root.append(dedupeLogCard());
+  if (!data.groups.length) { card.append(h('p', {}, 'Geen dubbele nummers gevonden. 👍')); return; }
+  card.append(h('p', {}, h('strong', {}, `${data.total_groups.toLocaleString('nl-NL')} nummers staan er meer dan één keer in, samen ${data.extra_copies.toLocaleString('nl-NL')} extra kopieën.`),
+    data.total_groups > data.groups.length ? ` De eerste ${data.groups.length} worden getoond; zoek daarna opnieuw voor de rest.` : ''));
+
+  const groups = data.groups.map((g, gi) => ({ ...g, on: h('input', { type: 'checkbox', checked: true, style: 'width:auto' }), radios: g.files.map((f) => h('input', { type: 'radio', name: `keep-${gi}`, checked: f.id === g.keep, style: 'width:auto' })) }));
+  const err = h('div', { class: 'error' });
+  const go = h('button', { class: 'btn primary danger', style: 'color:var(--accent-text);background:var(--danger);border-color:var(--danger)', onclick: async () => {
+    const chosen = groups.filter((g) => g.on.checked).map((g) => {
+      const keep = g.files[g.radios.findIndex((r) => r.checked)].id;
+      return { keep, remove: g.files.map((f) => f.id).filter((id) => id !== keep) };
+    });
+    const n = chosen.reduce((a, g) => a + g.remove.length, 0);
+    if (!n) { err.textContent = 'Niets aangevinkt.'; return; }
+    if (!confirm(`${n} extra kopie(ën) definitief verwijderen, ook van de schijf?\n\nVan elk nummer blijft het gekozen exemplaar (●) staan.`)) return;
+    go.disabled = true;
+    let removed = 0;
+    try {
+      for (let i = 0; i < chosen.length; i += 100) {
+        go.textContent = `Bezig… ${removed} verwijderd`;
+        removed += (await api('POST', '/api/duplicates/remove', { method, groups: chosen.slice(i, i + 100) })).removed;
+      }
+      alert(`${removed} extra kopie(ën) verwijderd.`);
+      renderMain();
+    } catch (e) { err.textContent = `${e.message} (${removed} al verwijderd)`; go.disabled = false; go.textContent = 'Extra kopieën verwijderen'; }
+  } }, 'Extra kopieën verwijderen');
+  card.append(h('div', { class: 'row', style: 'margin:10px 0' }, go,
+    h('button', { class: 'btn small', onclick: () => groups.forEach((g) => { g.on.checked = true; }) }, 'Alles aanvinken'),
+    h('button', { class: 'btn small', onclick: () => groups.forEach((g) => { g.on.checked = false; }) }, 'Niets aanvinken')), err,
+  h('p', { class: 'muted' }, '● = blijft staan (voorstel: met eigen cue-punten, verliesvrij of grootste bestand). Klik een ander rondje om te kiezen welke blijft. Haal het vinkje weg bij een groep die je wilt laten zoals hij is.'));
+
+  for (const g of groups) {
+    card.append(h('div', { style: 'border-top:1px solid var(--line);padding:10px 0' },
+      h('label', { style: 'display:flex;gap:8px;align-items:center;color:var(--text);margin:0 0 4px;font-size:15px' }, g.on,
+        h('strong', {}, g.files[0].artist ? `${g.files[0].artist} – ${g.files[0].title}` : g.files[0].title), h('span', { class: 'muted' }, ` · ${g.files.length}×`)),
+      h('div', { class: 'table-wrap' }, h('table', {}, g.files.map((f, i) => h('tr', {},
+        h('td', { style: 'width:28px' }, g.radios[i]),
+        h('td', {}, h('button', { class: 'btn small', title: 'Afspelen', onclick: () => play(f) }, '▶')),
+        h('td', {}, f.collection_name),
+        h('td', { style: 'word-break:break-all' }, f.original_name, f.cues_manual ? h('span', { class: 'chip', style: 'margin-left:6px' }, 'eigen cue-punten') : null),
+        h('td', { class: 'num' }, fmtDuration(f.duration_seconds)),
+        h('td', { class: 'num' }, f.mime_type.replace('audio/', ''), f.kbps ? ` · ${f.kbps} kbps` : ''),
+        h('td', { class: 'num' }, fmtSize(f.size_bytes)),
+        h('td', { class: 'num' }, `#${f.id}`)))))));
+  }
+}
+
+// Logbook: every removed copy, which one stayed, when and by whom (or "na import").
+function dedupeLogCard() {
+  const box = h('div');
+  const card = h('div', { class: 'card' }, h('h2', {}, 'Logboek verwijderde kopieën'), box);
+  api('GET', '/api/duplicates/log').then(({ log }) => {
+    box.replaceChildren(log.length ? h('div', { class: 'table-wrap', style: 'max-height:420px;overflow:auto' }, h('table', {},
+      h('tr', {}, h('th', {}, 'Wanneer'), h('th', {}, 'Verwijderd'), h('th', {}, 'Bestand'), h('th', {}, 'Collectie'), h('th', {}, 'Bleef'), h('th', {}, 'Door')),
+      log.map((l) => h('tr', {},
+        h('td', { class: 'num' }, new Date(l.created_at).toLocaleString('nl-NL')),
+        h('td', {}, `#${l.removed_id} `, l.artist ? `${l.artist} – ${l.title}` : l.title),
+        h('td', { style: 'word-break:break-all' }, l.source_path || l.original_name, h('div', { class: 'muted' }, `${l.storage_key} · ${fmtSize(l.size_bytes)}`)),
+        h('td', {}, l.collection_name),
+        h('td', { class: 'num' }, l.kept_id ? `#${l.kept_id}` : '–'),
+        h('td', {}, l.trigger === 'na import' ? 'automatisch na import' : (l.user_name || '–'), h('div', { class: 'muted' }, l.method === 'meta' ? 'titel+artiest+lengte' : 'zelfde bestand'))))))
+      : h('p', { class: 'muted' }, 'Nog niets verwijderd.'));
+  }).catch((e) => box.replaceChildren(h('p', { class: 'error' }, e.message)));
+  return card;
+}
+
 // ---------- activity ----------
 
 // ---------- problem reports (admins) ----------
@@ -512,7 +930,7 @@ async function renderReports(root) {
   const { wishes } = await api('GET', `/api/wishes${done ? '?status=handled' : ''}`);
   const statusLabel = { open: 'aangevraagd', added: '✓ toegevoegd', rejected: 'niet mogelijk' };
   const handle = async (w, status) => {
-    const reply = status === 'open' ? '' : prompt(status === 'added' ? 'Bericht voor de aanvrager (optioneel)' : 'Waarom niet? (optioneel, de aanvrager ziet dit)', status === 'added' ? 'Staat erin!' : '');
+    const reply = status === 'open' ? '' : await askText(status === 'added' ? 'Bericht voor de aanvrager (optioneel)' : 'Waarom niet? (optioneel, de aanvrager ziet dit)', status === 'added' ? 'Staat erin!' : '');
     if (reply === null) return;
     await api('POST', `/api/wishes/${w.id}`, { status, reply });
     renderMain();
@@ -535,11 +953,11 @@ async function renderReports(root) {
 
 async function renderActivity(root) {
   const { activity } = await api('GET', '/api/activity');
-  const labels = { play: 'afgespeeld (web)', download: 'gedownload', stream: 'gestreamd (koppeling)', webdav: 'geopend via netwerkschijf', upload: 'geüpload', alarm: '🚨 ALARM: geblokkeerd' };
+  const labels = { play: 'afgespeeld (web)', download: 'gedownload', stream: 'gestreamd (koppeling)', webdav: 'geopend via netwerkschijf', upload: 'geüpload', dedupe: 'dubbele kopie verwijderd', alarm: '🚨 ALARM: geblokkeerd' };
   root.append(h('div', { class: 'card' }, h('h2', {}, 'Recente activiteit'),
     activity.length ? h('div', { class: 'table-wrap' }, h('table', {}, h('tr', {}, h('th', {}, 'Wanneer'), h('th', {}, 'Wie'), h('th', {}, 'Wat'), h('th', {}, 'Bestand')),
       activity.map((a) => h('tr', {}, h('td', { class: 'num' }, new Date(a.created_at).toLocaleString('nl-NL')), h('td', {}, a.user_name || '–'),
-        h('td', {}, labels[a.action] || a.action), h('td', {}, a.title ? (a.artist ? `${a.artist} – ${a.title}` : a.title) : h('span', { class: 'muted' }, 'verwijderd'))))))
+        h('td', {}, labels[a.action] || a.action), h('td', {}, a.title ? (a.artist ? `${a.artist} – ${a.title}` : a.title) : a.action === 'dedupe' ? a.client : h('span', { class: 'muted' }, 'verwijderd'))))))
       : h('p', { class: 'muted' }, 'Nog geen activiteit.')));
 }
 

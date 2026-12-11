@@ -60,6 +60,11 @@ function safeName(value) {
   return value.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim();
 }
 
+// Where a track's audio is: its own file for "muziek laten staan", else the copy in filesDir.
+function filePath(filesDir, file) {
+  return file.link_path || path.join(filesDir, file.storage_key);
+}
+
 // "Artist - Title [12].mp3" — the [id] keeps names unique and lets us map back to the row.
 function fileName(file) {
   const ext = path.extname(file.storage_key);
@@ -77,4 +82,4 @@ async function logAccess(pool, userId, fileId, action, client) {
     [userId, fileId, action, (client || '').slice(0, 200)]).catch(() => {});
 }
 
-module.exports = { isAdmin, PLANS, isExpired, isActive, canDownload, listCollections, collectionAccess, readableFile, safeName, fileName, fileIdFromName, logAccess };
+module.exports = { isAdmin, PLANS, isExpired, isActive, canDownload, listCollections, collectionAccess, readableFile, safeName, fileName, fileIdFromName, logAccess, filePath };

@@ -55,6 +55,28 @@ function toFlac(input, output) {
 
 const convertEnabled = () => process.env.CONVERT_TO_FLAC !== 'false';
 
+// SHA-256 of a file's bytes, read as a stream (also fine for very large WAVs).
+function hashFile(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    fs.createReadStream(file, { highWaterMark: 1024 * 1024 })
+      .on('error', reject)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+// The track already in the database with exactly the same content, or null. With
+// `collectionIds` only those collections count (a member only sees their own).
+async function findDuplicate(pool, contentHash, collectionIds = null) {
+  if (!contentHash) return null;
+  const { rows } = await pool.query(
+    `SELECT f.*, c.name AS collection_name FROM audio_files f JOIN collections c ON c.id = f.collection_id
+      WHERE f.content_hash = $1 ${collectionIds ? 'AND f.collection_id = ANY($2)' : ''} ORDER BY f.id LIMIT 1`,
+    collectionIds ? [contentHash, collectionIds] : [contentHash]);
+  return rows[0] || null;
+}
+
 /**
  * @param {object} o
  * @param {string} o.source        path of the incoming file
@@ -63,12 +85,19 @@ const convertEnabled = () => process.env.CONVERT_TO_FLAC !== 'false';
  */
 // Puts an audio file in place under filesDir (converted to FLAC/MP3 where that loses
 // nothing) and returns where it went, its stored extension and its tags.
-async function storeAudio({ filesDir, source, move, originalName }) {
+async function storeAudio({ filesDir, source, move, originalName, strict = false }) {
   const ext = path.extname(originalName).toLowerCase();
   if (!AUDIO_TYPES[ext]) throw Object.assign(new Error(`Geen ondersteund audioformaat: ${originalName}`), { status: 400 });
 
   let meta = {};
-  try { meta = await mm.parseFile(source, { duration: true, skipCovers: true }); } catch { /* unreadable tags are fine */ }
+  let readable = true;
+  try { meta = await mm.parseFile(source, { duration: true, skipCovers: true }); } catch { readable = false; /* unreadable tags are fine */ }
+  // Folder import: a file that cannot be read as audio at all is skipped and listed.
+  if (strict) {
+    const size = fs.statSync(source).size;
+    if (!size) throw new Error('Leeg bestand (0 bytes)');
+    if (!readable || !(meta.format && meta.format.duration > 0)) throw new Error('Beschadigd of geen leesbare audio');
+  }
 
   let storedExt = ext;
   const id = crypto.randomUUID();
@@ -106,8 +135,27 @@ async function storeAudio({ filesDir, source, move, originalName }) {
   return { target, storedExt, meta };
 }
 
-async function ingestFile({ pool, filesDir, source, move, originalName, collectionId, userId, overrides = {}, sourcePath = null }) {
-  const { target, storedExt, meta } = await storeAudio({ filesDir, source, move, originalName });
+// link: "muziek laten staan" - no copy and no conversion: the track plays straight from
+// `source`, which must then be an absolute path that stays where it is.
+async function linkAudio({ source, originalName, strict }) {
+  const ext = path.extname(originalName).toLowerCase();
+  if (!AUDIO_TYPES[ext]) throw Object.assign(new Error(`Geen ondersteund audioformaat: ${originalName}`), { status: 400 });
+  let meta = {}; let readable = true;
+  try { meta = await mm.parseFile(source, { duration: true, skipCovers: true }); } catch { readable = false; }
+  if (strict) {
+    if (!fs.statSync(source).size) throw new Error('Leeg bestand (0 bytes)');
+    if (!readable || !(meta.format && meta.format.duration > 0)) throw new Error('Beschadigd of geen leesbare audio');
+  }
+  // storage_key stays unique and keeps the extension (file names, MP3 cache); nothing is stored there.
+  return { target: path.resolve(source), storedExt: ext, meta, key: `link-${crypto.randomUUID()}${ext}` };
+}
+
+async function ingestFile({ pool, filesDir, source, move, originalName, collectionId, userId, overrides = {}, sourcePath = null, contentHash = null, strict = false, link = false }) {
+  if (link && move) throw new Error('Een gekoppeld bestand kan niet worden verplaatst');
+  // Hash of the file as it came in (before any conversion), for duplicate checks.
+  const hash = contentHash || await hashFile(source);
+  const stored = link ? await linkAudio({ source, originalName, strict }) : await storeAudio({ filesDir, source, move, originalName, strict });
+  const { target, storedExt, meta } = stored;
   const ext = path.extname(originalName).toLowerCase();
   const common = meta.common || {};
   const title = String(overrides.title || common.title || path.basename(originalName, ext)).trim().slice(0, 300);
@@ -117,13 +165,13 @@ async function ingestFile({ pool, filesDir, source, move, originalName, collecti
   try {
     const { rows } = await pool.query(
       `INSERT INTO audio_files (collection_id, title, artist, original_name, storage_key, mime_type, size_bytes,
-                                duration_seconds, tags, uploaded_by, source_path, genre)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
-      [collectionId, title, artist, originalName, path.basename(target), AUDIO_TYPES[storedExt], fs.statSync(target).size,
-        meta.format && meta.format.duration ? meta.format.duration : null, tags, userId, sourcePath, genre]);
+                                duration_seconds, tags, uploaded_by, source_path, genre, content_hash, link_path)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *`,
+      [collectionId, title, artist, originalName, link ? stored.key : path.basename(target), AUDIO_TYPES[storedExt], fs.statSync(target).size,
+        meta.format && meta.format.duration ? meta.format.duration : null, tags, userId, sourcePath, genre, hash, link ? target : null]);
     return rows[0];
   } catch (err) {
-    fs.rmSync(target, { force: true });
+    if (!link) fs.rmSync(target, { force: true });
     throw err;
   }
 }
@@ -132,15 +180,17 @@ async function ingestFile({ pool, filesDir, source, move, originalName, collecti
 // same id, so playlists, jingle buttons and clocks keep pointing at it. Title and
 // artist stay; cue points, loudness and genre are measured again.
 async function replaceAudio({ pool, filesDir, file, source, move, originalName }) {
+  const hash = await hashFile(source);
   const { target, storedExt, meta } = await storeAudio({ filesDir, source, move, originalName });
   try {
     const { rows } = await pool.query(
       `UPDATE audio_files SET storage_key = $1, mime_type = $2, size_bytes = $3, duration_seconds = $4, original_name = $5,
-              cue_in = NULL, mix_out = NULL, cue_out = NULL, loudness_lufs = NULL, true_peak_db = NULL,
+              content_hash = $7, hash_failed = FALSE, link_path = NULL,
+              cue_in = NULL, mix_out = NULL, cue_out = NULL, cues_manual = FALSE, intro_end = NULL, loudness_lufs = NULL, true_peak_db = NULL,
               loudness_checked = FALSE, genre = NULL WHERE id = $6 RETURNING *`,
       [path.basename(target), AUDIO_TYPES[storedExt], fs.statSync(target).size,
-        meta.format && meta.format.duration ? meta.format.duration : null, originalName, file.id]);
-    fs.rmSync(path.join(filesDir, file.storage_key), { force: true });
+        meta.format && meta.format.duration ? meta.format.duration : null, originalName, file.id, hash]);
+    if (!file.link_path) fs.rmSync(path.join(filesDir, file.storage_key), { force: true }); // a linked original stays
     return rows[0];
   } catch (err) {
     fs.rmSync(target, { force: true });
@@ -148,4 +198,41 @@ async function replaceAudio({ pool, filesDir, file, source, move, originalName }
   }
 }
 
-module.exports = { AUDIO_TYPES, ingestFile, replaceAudio, hasFfmpeg };
+// Fills content_hash for files stored before 2.19, gradually in the background. A WAV
+// that was converted to FLAC is hashed from its original (when it is still there),
+// so importing that WAV again is recognised as a duplicate.
+function startHashWorker({ pool, filesDir, batch = 50, idleMs = 5 * 60 * 1000, log = () => {} }) {
+  let stopped = false;
+  let timer = null;
+  async function loop() {
+    if (stopped) return;
+    let worked = 0;
+    try {
+      const { rows } = await pool.query(
+        'SELECT id, storage_key, original_name, source_path, link_path FROM audio_files WHERE content_hash IS NULL AND NOT hash_failed ORDER BY id LIMIT $1', [batch]);
+      for (const row of rows) {
+        if (stopped) return;
+        const converted = path.extname(row.storage_key).toLowerCase() !== path.extname(row.original_name).toLowerCase();
+        const candidates = row.link_path ? [row.link_path]
+          : converted && row.source_path ? [row.source_path, path.join(filesDir, row.storage_key)] : [path.join(filesDir, row.storage_key)];
+        let hash = null;
+        for (const f of candidates) {
+          try { hash = await hashFile(f); break; } catch { /* try the next one */ }
+        }
+        if (hash) await pool.query('UPDATE audio_files SET content_hash = $1 WHERE id = $2', [hash, row.id]);
+        else {
+          await pool.query('UPDATE audio_files SET hash_failed = TRUE WHERE id = $1', [row.id]);
+          log(`Bestand niet leesbaar voor dubbel-controle: ${row.storage_key}`);
+        }
+        worked++;
+      }
+    } catch (err) {
+      log(`Dubbel-controle: ${err.message}`);
+    }
+    if (!stopped) timer = setTimeout(loop, worked ? 50 : idleMs);
+  }
+  timer = setTimeout(loop, 8000);
+  return { stop() { stopped = true; clearTimeout(timer); }, runOnce: async () => { clearTimeout(timer); const s = stopped; stopped = false; await loop(); clearTimeout(timer); stopped = s; } };
+}
+
+module.exports = { AUDIO_TYPES, ingestFile, replaceAudio, hasFfmpeg, hashFile, findDuplicate, startHashWorker };

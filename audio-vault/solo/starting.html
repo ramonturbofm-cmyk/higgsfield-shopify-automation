@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self'">
+<title>Audio OnAir Turbo Solo</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { background: radial-gradient(1200px 600px at 50% -10%, #2a0d08 0%, #000 60%); color: #f2f2f2;
+    font: 15px/1.45 "Segoe UI", system-ui, sans-serif; display: grid; place-items: center; }
+  .box { width: 640px; text-align: center; }
+  img { width: 96px; height: 96px; filter: drop-shadow(0 10px 30px rgba(255, 60, 30, .35)); }
+  h1 { margin: 14px 0 0; font-size: 24px; letter-spacing: .14em; font-weight: 800; }
+  .turbo { color: #ff4a2a; font-weight: 800; letter-spacing: .38em; font-size: 14px; margin: 2px 0 22px .38em; }
+  .status { color: #c8c8cf; }
+  .err { color: #ff9f0a; margin-top: 12px; }
+  pre { text-align: left; background: #0b0b0d; border: 1px solid #2c2c31; border-radius: 8px; padding: 10px; height: 180px; overflow: auto; font-size: 12px; color: #9a9aa2; white-space: pre-wrap; }
+  button { margin-top: 12px; padding: 10px 16px; border-radius: 8px; border: 1px solid #2c2c31; background: #18181b; color: #f2f2f2; font: inherit; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="box">
+  <img src="build/icon.svg" alt=""><h1>AUDIO ONAIR</h1><div class="turbo">TURBO SOLO</div>
+  <div class="status" id="status">Database en studio starten… De eerste keer duurt dit iets langer.</div>
+  <div class="err" id="err"></div>
+  <pre id="log"></pre>
+  <button id="settings" hidden>Instellingen (muziekmap, gegevens)…</button>
+</div>
+<script>
+  const log = document.getElementById('log');
+  const add = (l) => { log.textContent += `${l}\n`; log.scrollTop = log.scrollHeight; };
+  window.solo.log().then((t) => { if (t) add(t); });
+  window.solo.onLog(add);
+  window.solo.onError((msg) => {
+    document.getElementById('status').textContent = 'Starten is niet gelukt.';
+    document.getElementById('err').textContent = msg;
+    const b = document.getElementById('settings'); b.hidden = false; b.onclick = () => { location.href = 'setup.html'; };
+  });
+</script>
+</body>
+</html>

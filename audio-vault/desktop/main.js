@@ -22,6 +22,19 @@ app.setPath('userData', path.join(app.getPath('appData'), 'Audio OnAir Turbo'));
 function readConfig() {
   try { return JSON.parse(fs.readFileSync(configFile(), 'utf8')); } catch { return {}; }
 }
+
+// A server elsewhere in the network over plain http (http://192.168.0.183:3000) is no
+// "secure context" for Chromium: choosing sound cards, device names and other studio
+// features are then switched off. The app treats the server it connects to as secure,
+// exactly like localhost. Chromium reads this only at start-up, so connecting to a new
+// http address restarts the app once (see 'connect').
+const needsSecureFlag = (origin) => /^http:\/\//i.test(origin || '') && !/^http:\/\/(localhost|127\.0\.0\.1)(:|$)/i.test(origin);
+const trustedAtStart = (() => {
+  const origin = readConfig().server;
+  if (!needsSecureFlag(origin)) return null;
+  app.commandLine.appendSwitch('unsafely-treat-insecure-origin-as-secure', origin);
+  return origin;
+})();
 function writeConfig(patch) {
   const next = { ...readConfig(), ...patch };
   fs.mkdirSync(path.dirname(configFile()), { recursive: true });
@@ -201,6 +214,9 @@ function buildMenu() {
       submenu: [{
         label: 'Bijwerken / controleren op updates',
         click: () => checkForUpdates({ manual: true }),
+      }, {
+        label: 'Foutopsporing (ontwikkelaarsvenster)', accelerator: 'F12',
+        click: () => { const w = BrowserWindow.getFocusedWindow() || win; if (w) w.webContents.toggleDevTools(); },
       }, {
         label: 'Alle updates (downloadpagina)',
         click: () => shell.openExternal(UPDATES_PAGE),
@@ -422,11 +438,13 @@ function createWindow() {
 
   // Microphone permission is only used to show sound card names; only our server may ask.
   const ses = session.defaultSession;
+  // Compared as origins: Chromium may hand over "http://host:3000/" with a slash.
+  const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; } };
+  const ourServer = (u) => Boolean(serverOrigin) && originOf(u) === originOf(serverOrigin);
   ses.setPermissionRequestHandler((wc, permission, cb, details) => {
-    const origin = details.requestingUrl ? new URL(details.requestingUrl).origin : '';
-    cb(['media', 'speaker-selection'].includes(permission) && origin === serverOrigin);
+    cb(['media', 'speaker-selection'].includes(permission) && ourServer(details.requestingUrl || wc.getURL()));
   });
-  ses.setPermissionCheckHandler((wc, permission, origin) => ['media', 'speaker-selection'].includes(permission) && origin === serverOrigin);
+  ses.setPermissionCheckHandler((wc, permission, origin) => ['media', 'speaker-selection'].includes(permission) && ourServer(origin || (wc && wc.getURL())));
 
   let confirmed = false;
   win.on('close', async (e) => {
@@ -539,6 +557,11 @@ ipcMain.handle('connect', async (e, input) => {
     await checkServer(origin);
     serverOrigin = origin;
     writeConfig({ server: origin });
+    // New http address in the network: restart once so it counts as secure (sound cards).
+    if (needsSecureFlag(origin) && origin !== trustedAtStart) {
+      setTimeout(() => { app.relaunch(); app.exit(0); }, 300);
+      return { ok: true };
+    }
     openStudio();
     return { ok: true };
   } catch (err) {

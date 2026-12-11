@@ -163,6 +163,7 @@ button { font: inherit; color: inherit; }
 .menu.ctx button { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--text); padding: 7px 8px; border-radius: 5px; cursor: pointer; font-size: 13px; }
 .menu.ctx button:hover { background: var(--panel2); }
 .menu.ctx button.live { color: var(--accent); font-weight: 700; }
+.menu.ctx button.danger { color: #ff6b6b; }
 input, select {
   background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 7px 9px; font: inherit; width: 100%;
 }
@@ -403,3 +404,49 @@ dialog::backdrop { background: rgba(0, 0, 0, .7); }
 .wish-status.added { background: var(--ok); color: #000; }
 .wish-status.rejected { background: var(--line); color: var(--text); }
 .wish-reply { font-size: 12px; color: var(--cued); }
+
+/* mix editor (admins) */
+dialog.mixedit { width: min(860px, 96vw); }
+.mix-wave-wrap { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.mix-wave-wrap canvas { display: block; width: 100%; cursor: crosshair; touch-action: none; }
+.mix-zoom-head { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; margin: 12px 0 4px; }
+.mix-points { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+@media (max-width: 900px) { .mix-points { grid-template-columns: repeat(2, 1fr); } }
+.mix-point { border: 2px solid var(--line); border-radius: 10px; padding: 10px; background: var(--panel2); cursor: pointer; }
+.mix-point.sel { border-color: var(--pc); }
+.mix-point .mp-name { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--pc); font-weight: 600; }
+.mix-point .mp-time { font: 600 22px/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace; margin: 4px 0 8px; }
+.mix-point .mp-btns { display: flex; flex-wrap: wrap; gap: 4px; }
+.mix-point .mp-btns button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; cursor: pointer; font-size: 12px; }
+.mix-point .mp-btns button:hover { border-color: var(--pc); }
+.mix-play { display: flex; gap: 14px; align-items: center; margin-top: 12px; }
+.mix-play .tbtn { padding: 6px 14px; }
+.mix-play .mix-out { margin-left: auto; font-size: 12px; }
+.mix-msg { min-height: 1.2em; margin: 8px 0 0; color: var(--warn); }
+.mix-actions { gap: 8px; align-items: center; }
+.mix-spacer { flex: 1; }
+@media (max-width: 700px) { .mix-points { grid-template-columns: 1fr; } }
+
+/* direct "✂" mix-editor buttons (admins) */
+body.is-admin .lib-row { grid-template-columns: 1fr 46px 116px; }
+.lib-actions button.mix-set { border-color: #ff9f0a; color: #ff9f0a; }
+.deck-head { align-items: center; gap: 8px; }
+.deck-mix { margin-left: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-size: 10px; letter-spacing: .12em; padding: 2px 8px; cursor: pointer; }
+.deck-mix:hover { border-color: #ff9f0a; color: #ff9f0a; }
+
+/* talk-over countdown until the vocals start */
+.now { position: relative; }
+.now-intro {
+  position: absolute; top: 0; right: 0; display: flex; align-items: baseline; gap: 8px; padding: 4px 10px;
+  border: 2px solid #2f7bff; border-radius: 8px; background: rgba(47,123,255,.14); color: #8fb6ff;
+}
+.now-intro span { font-size: 11px; letter-spacing: .14em; font-weight: 700; }
+.now-intro b { font: 700 28px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--text); font-variant-numeric: tabular-nums; }
+.now-intro.soon { border-color: var(--warn); background: rgba(255,159,10,.18); color: var(--warn); animation: blink .5s steps(2) infinite; }
+.now-intro.soon b { color: var(--warn); }
+.now-intro-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: #2f7bff; display: none; }
+.deck-time { align-items: center; gap: 8px; }
+.deck-intro { color: #8fb6ff; font-weight: 700; }
+.deck-intro.soon { color: var(--warn); }
+.deck-zang { margin-left: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-size: 10px; letter-spacing: .1em; padding: 1px 7px; cursor: pointer; }
+.deck-zang:hover { border-color: #2f7bff; color: #8fb6ff; }

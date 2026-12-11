@@ -348,6 +348,87 @@ automatisch toevoegen* (of `AUTO_IMPORT_MINUTES`, 0 = uit).
 - Nummers die je uit de map weghaalt, blijven in de database staan, zodat er
   nooit per ongeluk iets uit je uitzending verdwijnt.
 
+## Map importeren (eigenaar en beheerders)
+
+Voor grote partijen muziek (tienduizenden bestanden, tientallen GB) zonder slepen:
+
+1. Zet de muziek op de server-pc in de importmap: `C:\AudioOnAir\importmap`
+   (instelbaar met `IMPORT_PICK_DIR` in `.env`; in Docker is dat `/importmap`,
+   alleen-lezen). Eén submap per collectie, bijv. `importmap\Oldies`.
+2. Op de beheerpagina: **Map importeren** → vink een of meer mappen aan → *Importeren starten*.
+
+- Elke gekozen map wordt een collectie met dezelfde naam; bestaat die al, dan komt
+  de muziek erbij. Submappen worden meegenomen.
+- MP3, WAV, FLAC en alles wat de upload accepteert. Tags, FLAC-omzetting, volume en
+  genre net als bij uploaden. Foto's en andere bestanden worden overgeslagen.
+- Nummers die er al in staan (zelfde bestand) worden overgeslagen; beschadigde of
+  lege bestanden komen in de lijst *Mislukte bestanden* (met *opnieuw proberen*).
+- Het importeren loopt op de server: je kunt het scherm sluiten, pauzeren en
+  stoppen. Na een herstart gaat hij verder waar hij was.
+- Anders dan de muziekmap (`/import`, automatisch bijwerken) gebeurt er in de
+  importmap niets vanzelf: alleen wat je aanvinkt.
+
+## Mappen uploaden vanaf je eigen pc (alleen de eigenaar)
+
+Op **Map importeren** staat voor de eigenaar het vak *Mappen uploaden vanaf deze pc*:
+sleep een of meer mappen van je eigen computer erin (of klik en kies een map).
+Submappen gaan mee; elke hoofdmap wordt een collectie met dezelfde naam (een
+bestaande collectie wordt hergebruikt). Alleen audio wordt verstuurd; nummers die er
+al in staan worden vóór het versturen overgeslagen, dus stoppen en later dezelfde
+mappen opnieuw slepen gaat verder waar het was. Laat de pc en de app aan tot het
+klaar is. Ook in een collectie in de Bibliotheek mag de eigenaar een hele map slepen.
+
+## Dubbele nummers
+
+- Uploaden en importeren slaan een bestand over dat er al precies zo in staat
+  (vingerafdruk SHA-256 van het bestand). Bij uploaden zie je waar het al staat.
+- Voor bestanden van vóór 2.19.0 wordt de vingerafdruk op de achtergrond
+  berekend (dat kan bij een grote bibliotheek uren duren).
+- **Dubbele nummers** op de beheerpagina zoekt op twee manieren: *precies
+  hetzelfde bestand*, of *zelfde titel + artiest + lengte (±2 s)*. Je ziet eerst de
+  groepen; per groep kies je welk exemplaar blijft (voorstel: met eigen
+  cue-punten, verliesvrij of het grootste). Pas na bevestigen worden de extra
+  kopieën verwijderd, ook van de schijf. Playlists, jingleknoppen, uurklokken,
+  het nonstop-filter, favorieten, meldingen en de afspeelgeschiedenis gaan naar het exemplaar dat blijft.
+- **Alle dubbele verwijderen** ruimt alle groepen in één keer op. Eerst zie je hoeveel
+  kopieën en hoeveel GB; na bevestigen een samenvatting. Van elk nummer blijft de
+  beste versie: verliesvrij boven MP3, dan de hoogste bitrate, dan het grootste bestand, dan de meeste tags
+  (artiest, genre, echte titel), dan de oudste upload. Handmatige cue-punten van een
+  precies gelijke kopie gaan mee naar de versie die blijft.
+- **Automatisch opruimen** staat standaard **aan** (zelfde bestand én zelfde titel +
+  artiest + lengte): bij uploaden (een betere nieuwe versie vervangt de oude, een
+  slechtere wordt overgeslagen), na elke import, eenmalig kort na de update en daarna
+  elke nacht rond 4:00. Automatisch alleen **binnen dezelfde collectie**, zodat
+  klanten hun eigen collecties houden; tussen collecties ruim je met de hand op.
+  Uit te zetten (of op "alleen precies hetzelfde bestand") op het scherm Dubbele
+  nummers. Daar staat ook de samenvatting van de laatste ronde.
+- Verwijderde bestanden gaan eerst 30 dagen naar de **prullenbak** op de server
+  (`data/audio/prullenbak/<datum>`), daarna worden ze echt verwijderd.
+- Het **logboek** onderaan dat scherm toont elk verwijderd bestand (naam, pad,
+  collectie, grootte), welke versie bleef, wanneer en door wie of "na import".
+- Alleen eigenaar en beheerders zien deze schermen; voor klanten geven de API's 403.
+
+## Op meerdere plekken tegelijk ingelogd
+
+Eén account mag tegelijk ingelogd zijn in de studio, de Windows-app, de browser en op
+de telefoon; inloggen op de ene plek logt je nergens anders uit. Alleen een nieuw
+wachtwoord, blokkeren of **Overal uitloggen** (onder *Mijn station*) beëindigt de
+andere plekken. Een studio die zo wordt uitgelogd, laat een rode balk *Opnieuw
+inloggen* zien en *⚠ Station NIET bijgewerkt*; wat speelt, speelt door. De
+inlog-beveiliging telt alleen mislukte pogingen (20 per kwartier per adres), zodat
+een hele studio achter één router gewoon kan inloggen.
+
+## Mijn station (RDS / TurboMPX)
+
+Elk account heeft een eigen stationcode (nieuwe accounts meteen, oudere bij de
+eerste start van 2.19.0). Onder **Mijn station** op de beheerpagina en in de
+studio-instellingen staat de link voor RDS of je website,
+`https://<adres>/api/now-playing?station=<code>`, met een kopieerknop, plus wat de
+server op dat moment van jouw station weet. De studio meldt altijd aan het
+station van wie er is ingelogd. Lukt een melding niet (uitgelogd, server weg),
+dan staat er onderin de studio *⚠ Station NIET bijgewerkt* en probeert hij het elke
+15 seconden opnieuw.
+
 ## NONSTOP-knop (alles automatisch verder)
 
 Is het afspelen gestopt, of wil je de zender aan zichzelf overlaten? Druk op
@@ -381,6 +462,54 @@ je een heel album tegelijk selecteren.
   hij is opgenomen, met het geknisper ertussen.
 - Aanzetten mag de beheerder, of iemand met uploadrechten op die collectie. Het
   geldt voor iedereen die het nummer draait.
+
+## Indelen: nummers naar een andere collectie
+
+Na het uploaden van een complete map kun je de nummers zelf indelen:
+
+- **Beheerpagina** → collectie openen → vakjes aanvinken (of het vakje bovenaan voor
+  alles in de lijst, bijv. na zoeken op een artiest) → **📁 Verplaats naar collectie…**
+- **Bewerk** bij een nummer: keuzelijst **Collectie**.
+- **Studio**: rechtsklik op een nummer, of op meerdere geselecteerde nummers
+  (Ctrl/Shift+klik) → **📁 Verplaats naar collectie…**
+
+Kies **+ Nieuwe collectie…** om meteen een nieuwe collectie (map) aan te maken.
+Playlists, uurklokken, jingle-knoppen en favorieten blijven werken. Je hebt
+uploadrechten nodig op de collectie waar het nummer staat en op de nieuwe collectie.
+
+## Mix bewerken (alleen beheerders)
+
+Klik met rechts op een nummer in de database of de playlist → **✂ Mix bewerken…**
+(of de knop **✂ Mix** bij de details). Je ziet de golfvorm van het hele nummer en
+daaronder 10 seconden ingezoomd, met drie punten:
+
+- **Begin** (groen): hier start het nummer.
+- **Mix** (oranje): hier start het volgende nummer al.
+- **Einde** (rood): hier stopt het nummer.
+
+Klik of sleep in de golfvorm om het gekozen punt te verplaatsen, of gebruik
+−1 / −0,1 / +0,1 / +1 seconde. **▶** beluistert vanaf dat punt via de
+voorbeluister-uitgang (niet on air); **⌖ hier** zet het punt op de plek die nu
+speelt. **Opslaan** geldt meteen voor iedereen, en de automatische meting
+overschrijft het niet meer. **↺ Automatisch** vergeet de handmatige punten en meet
+het nummer opnieuw. Vervang je de audio van een nummer, dan wordt ook opnieuw
+gemeten.
+
+## Praten tot de zang (intro-afteller)
+
+Staat bij een nummer het **begin van de zang** ingesteld, dan telt de studio tijdens
+de intro af hoeveel tijd je nog hebt om te praten: bovenin **🎤 PRATEN 0:12** (oranje
+en knipperend in de laatste 5 seconden), in de speler **🎤 0:12** en een blauw streepje
+op de balk. Een klaargezette speler toont de lengte van de intro al.
+
+Instellen (beheerders):
+
+- **🎤 ZANG** in de speler: klik terwijl het nummer speelt op het moment dat de zang
+  begint. Meteen opgeslagen, voor iedereen.
+- **✂ Mix bewerken** → punt **Zang** (blauw): verschuiven, beluisteren, **✕** = geen
+  afteller.
+
+Bij *naadloos aansluiten* telt de studio niet af.
 
 ## Probleem melden (feedback op nummers)
 
@@ -513,23 +642,19 @@ Elke maand nieuwe muziek alleen voor Standaard en Pro: zet nieuwe nummers eerst 
 een collectie *Nieuw* (*Standaard en Pro*) en verplaats ze na een maand naar de
 vaste collecties.
 
-## Apparaten en alarm (inlog delen tegengaan)
+## Logins, apparatenlimiet en alarm
 
-- **Apparaten tegelijk**: Basis en Standaard 1, Pro 2 (per klant aan te passen in
-  *Gebruikers*). Logt een klant op een extra apparaat in, dan wordt het oudste
-  apparaat uitgelogd; de studio daar toont *Uitgelogd: ingelogd op een ander
-  apparaat*. Eigenaar en beheerders hebben geen limiet.
-- **Logins bekijken** (per klant): wanneer, laatst actief, apparaat (bijv. *Chrome op
-  Windows*, *Audio OnAir Turbo-app*), IP-adres en waarom een login stopte.
-  **Overal uitloggen** beëindigt alle logins van die klant direct.
+- Standaard mag één account op meerdere plekken tegelijk ingelogd zijn (zie hierboven).
+  Wil je een klant beperken (tegen het delen van een inlog), kies dan bij die klant in
+  *Gebruikers* **Apparaten tegelijk**: 1, 2, 3 of 5. Bij een extra login stopt dan de
+  oudste; die studio toont *Uitgelogd: ingelogd op een ander apparaat*.
+- **Logins bekijken** (per klant): wanneer, laatst actief, apparaat, IP-adres en waarom
+  een login stopte. **Overal uitloggen** beëindigt alle logins van die klant direct.
 - **Alarm**: haalt een klant binnen een uur meer dan 150 verschillende nummers op
-  (een uur uitzenden is ± 15–20), dan wordt het account direct geblokkeerd. Je ziet
+  (een uur uitzenden is ± 15–20), dan wordt het account direct geblokkeerd; je ziet
   het in de studio (statusbalk *⚠ ALARM*, dashboard, logboek), bij de klant onder
-  *Gebruikers* (met de reden) en in *Activiteit*. **Deblokkeren** heft het op.
-  Er wordt alleen geteld, niet opgeslagen wat iemand afspeelt. Drempel aanpassen:
-  `STREAM_ALARM_PER_HOUR` in `.env`.
-- Zet in je voorwaarden dat een account persoonlijk is en niet gedeeld of
-  gekopieerd mag worden.
+  *Gebruikers* en in *Activiteit*. **Deblokkeren** heft het op. Er wordt alleen geteld,
+  niet opgeslagen wat iemand afspeelt. Drempel: `STREAM_ALARM_PER_HOUR` in `.env`.
 
 ## Beveiliging
 

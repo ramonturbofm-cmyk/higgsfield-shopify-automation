@@ -16,10 +16,11 @@
   </div>
   <div class="onair" id="onair-lamp">ON AIR</div>
   <section class="now" id="now">
+    <div class="now-intro hidden" id="now-intro" title="Nog zoveel tijd om te praten tot de zang begint"><span>🎤 PRATEN</span><b id="now-intro-time">0:00</b></div>
     <div class="now-label">NU OP DE RADIO</div>
     <div class="now-title" id="now-title">—</div>
     <div class="now-artist" id="now-artist">Niets op de lucht</div>
-    <div class="now-bar"><div class="now-fill" id="now-fill"></div><div class="now-mix" id="now-mix"></div></div>
+    <div class="now-bar"><div class="now-fill" id="now-fill"></div><div class="now-mix" id="now-mix"></div><div class="now-intro-mark" id="now-intro-mark" title="Begin van de zang"></div></div>
     <div class="now-times"><span id="now-elapsed">0:00</span><span id="now-next" class="now-next"></span></div>
   </section>
   <div class="vu" id="vu" title="Uitgangsniveau (players + jingles), na gelijk volume en fades">
@@ -98,7 +99,7 @@
       <button class="mini" id="btn-cart-stop" title="Stop alle jingles">Stop alles</button>
     </div>
     <div class="cart" id="cart"></div>
-    <div class="hint">Jingle toevoegen: kies hem in de database en klik op een lege knop (of sleep / rechtsklik → 🎵) · klik = start/stop · rechtsklik = kleur of leegmaken · toetsen 1–9, 0</div>
+    <div class="hint">Jingle toevoegen: kies hem in de database en klik op een lege knop (of sleep / rechtsklik → 🎵) · klik = start/stop · sleep een knop naar de playlist om hem in te plannen · rechtsklik = meer · toetsen 1–9, 0</div>
   </section>
 </main>
 
@@ -109,6 +110,7 @@
   <span class="sys hidden" id="sys-clients" title="Ingelogde gebruikers die de server de laatste 2 minuten gebruikten">CLIENTS <b></b></span>
   <span id="status-outputs"></span>
   <span id="status-quality"></span>
+  <span id="status-onair" title="Of de studio doorgeeft wat er speelt aan je station (RDS, website, Nu op de radio)"></span>
   <span id="status-msg"></span>
   <span class="muted keys" title="Sneltoetsen">Spatie start · N volgende · P pauze · F fade · A auto · O nonstop · ←→ spoelen · D dashboard</span>
   <button class="mini" id="btn-log" title="Logboek openen/sluiten">LOG <span id="log-badge" class="log-badge hidden"></span></button>
@@ -152,6 +154,30 @@
     <div class="dialog-actions">
       <button type="button" class="tbtn" id="report-cancel">Annuleren</button>
       <button type="button" class="tbtn start" id="report-send">Doorgeven aan de beheerder</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="mixedit" class="mixedit">
+  <form method="dialog" class="settings mix-form">
+    <h2>✂ Mix bewerken</h2>
+    <p class="report-track" id="mix-track"></p>
+    <p class="muted mix-note hidden" id="mix-segue">Naadloos aansluiten staat aan: dit nummer speelt van het allereerste tot het allerlaatste moment. Begin en einde gelden pas als je naadloos uitzet.</p>
+    <div class="mix-wave-wrap"><canvas id="mix-wave" height="120"></canvas></div>
+    <div class="mix-zoom-head"><span id="mix-zoom-label">Ingezoomd</span><span class="muted">klik of sleep om het gekozen punt te verplaatsen</span></div>
+    <div class="mix-wave-wrap"><canvas id="mix-zoom" height="90"></canvas></div>
+    <div class="mix-points" id="mix-points"></div>
+    <div class="mix-play">
+      <button type="button" class="tbtn" id="mix-stop">■ Stop</button>
+      <span class="muted" id="mix-pos"></span>
+      <span class="muted mix-out">via de voorbeluister-uitgang</span>
+    </div>
+    <p class="muted mix-msg" id="mix-msg"></p>
+    <div class="dialog-actions mix-actions">
+      <button type="button" class="tbtn" id="mix-auto" title="Vergeet de handmatige punten; de studio meet het nummer opnieuw">↺ Automatisch</button>
+      <span class="mix-spacer"></span>
+      <button type="button" class="tbtn" id="mix-cancel">Annuleren</button>
+      <button type="button" class="tbtn start" id="mix-save">Opslaan</button>
     </div>
   </form>
 </dialog>
@@ -214,6 +240,9 @@
     <h3>Nu op de radio</h3>
     <p class="muted" style="margin:0 0 6px">Jouw eigen pagina met wat er bij jou speelt — voor een scherm in de studio of op je website. Alleen wie de link heeft, ziet hem.</p>
     <div style="display:flex;gap:6px"><input id="set-nowlink" readonly><button type="button" class="mini" id="btn-copy-nowlink">Kopieer</button></div>
+    <p class="muted" style="margin:8px 0 6px">Link voor RDS (TurboMPX) of je website — wat er nu speelt bij <b>jouw</b> station:</p>
+    <div style="display:flex;gap:6px"><input id="set-rdslink" readonly><button type="button" class="mini" id="btn-copy-rdslink">Kopieer</button></div>
+    <p class="muted" id="set-onair-check" style="margin:6px 0 0"></p>
 
     <h3>Uurklok</h3>
     <label class="check"><input type="checkbox" id="set-clockauto"> Automatisch bijplannen: zodra de playlist bijna leeg is, wordt het volgende uur gevuld volgens de weekplanning (24/7 automatisch)</label>
@@ -254,6 +283,7 @@
   </form>
 </dialog>
 
+<script src="ask.js"></script>
 <script src="studio.js"></script>
 </body>
 </html>
