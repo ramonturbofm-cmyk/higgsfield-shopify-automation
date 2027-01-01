@@ -156,8 +156,30 @@ function openStudio(page = '/studio.html', { reload = false } = {}) {
   win.focus();
 }
 
+// Plain words for what went wrong, so "not reachable" always comes with a reason.
+function netReason(err) {
+  const m = String((err && err.message) || err);
+  if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND/.test(m)) return 'dit adres bestaat niet (controleer de spelling)';
+  if (/ERR_CONNECTION_REFUSED|ECONNREFUSED|ERR_ADDRESS_UNREACHABLE/.test(m)) return 'de verbinding wordt geweigerd (verkeerde poort, of de server staat uit)';
+  if (/TimeoutError|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT|timed out|aborted/i.test(m)) return 'geen antwoord binnen 8 seconden (server-pc uit, verkeerd adres, of een firewall blokkeert het)';
+  if (/ERR_CERT|ERR_SSL|SSL/.test(m)) return 'het beveiligingscertificaat klopt niet';
+  if (/ERR_BLOCKED|ERR_ACCESS_DENIED|ERR_NETWORK_ACCESS_DENIED/.test(m)) return 'geblokkeerd op deze pc (virusscanner of firewall: sta Audio OnAir Turbo toe)';
+  if (/ERR_PROXY|ERR_TUNNEL/.test(m)) return 'de proxy-instellingen van deze pc laten het niet toe';
+  if (/ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED/.test(m)) return 'deze pc heeft geen internet';
+  if (/ERR_EMPTY_RESPONSE|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_INVALID_HTTP_RESPONSE/.test(m)) return 'de verbinding werd verbroken (http waar https nodig is, of andersom?)';
+  return m.replace(/^net::/, '');
+}
+// An address typed without http:// or https:// is tried both ways (https first), so
+// "turbofm.duckdns.org" and "turbofm.duckdns.org:3000" both find the server.
+function candidateOrigins(input) {
+  const value = String(input || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(value)) return [normaliseUrl(value)];
+  const first = normaliseUrl(value);
+  const other = first.startsWith('https:') ? first.replace(/^https:/, 'http:') : first.replace(/^http:/, 'https:');
+  return [first, other];
+}
 async function checkServer(origin) {
-  const res = await net.fetch(`${origin}/health`, { cache: 'no-store' });
+  const res = await net.fetch(`${origin}/health`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
   const body = await res.json().catch(() => ({}));
   if (!res.ok || !body.ok) throw new Error('Dit adres is geen Audio OnAir Turbo Database-server');
 }
@@ -553,8 +575,14 @@ ipcMain.handle('server', async (e, method, ...args) => {
 ipcMain.handle('config', () => ({ server: readConfig().server || '', version: app.getVersion() }));
 ipcMain.handle('connect', async (e, input) => {
   try {
-    const origin = normaliseUrl(input);
-    await checkServer(origin);
+    let origin = null;
+    const failures = [];
+    for (const candidate of candidateOrigins(input)) {
+      try { await checkServer(candidate); origin = candidate; break; } catch (err) {
+        failures.push(err.message.startsWith('Dit adres is geen') ? `${candidate}: ${err.message.toLowerCase()}` : `${candidate}: ${netReason(err)}`);
+      }
+    }
+    if (!origin) throw Object.assign(new Error(`Server niet bereikbaar. ${failures.join(' · ')}`), { shown: true });
     serverOrigin = origin;
     writeConfig({ server: origin });
     // New http address in the network: restart once so it counts as secure (sound cards).
@@ -565,7 +593,7 @@ ipcMain.handle('connect', async (e, input) => {
     openStudio();
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err.message.includes('ERR_') ? 'Server niet bereikbaar. Klopt het adres en staat de server-pc aan?' : err.message };
+    return { ok: false, error: err.shown ? err.message : err.message.includes('ERR_') ? `Server niet bereikbaar: ${netReason(err)}` : err.message };
   }
 });
 
