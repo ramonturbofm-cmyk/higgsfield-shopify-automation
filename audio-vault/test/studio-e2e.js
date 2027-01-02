@@ -276,6 +276,38 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await p2.screenshot({ path: path.join(OUT, 'studio-elders-ingelogd.png') });
     await ctx2.close();
   }
+  // Right-click low in the list: the whole menu stays on screen (it opens upwards), and
+  // deleting from the studio also takes the track out of the playlist. (A fresh studio:
+  // the one above was logged out on purpose.)
+  {
+    const st = await browser.newPage({ viewport: { width: 1600, height: 950 } });
+    await st.goto(base);
+    await st.fill('input[name=email]', 'ramon@example.com');
+    await st.fill('input[name=password]', 'supergeheim1');
+    await st.click('button[type=submit]');
+    await st.waitForTimeout(600);
+    await st.goto(`${base}/studio.html`);
+    await st.waitForSelector('#library .lib-row');
+    await sleep(800);
+    const rows = await st.$$('#library .lib-row');
+    const box = await rows[rows.length - 1].boundingBox();
+    await st.mouse.click(box.x + 40, Math.min(box.y + box.height / 2, 940), { button: 'right' });
+    await sleep(300);
+    const del = await st.$('#slot-menu button.danger');
+    const r = del && await del.boundingBox();
+    const vh = st.viewportSize().height;
+    check('menu onderaan: Verwijderen blijft in beeld', Boolean(r) && r.y >= 0 && r.y + r.height <= vh, r ? `y=${Math.round(r.y)} van ${vh}` : 'geen knop');
+    await st.mouse.click(5, 5); await sleep(200);
+    const gone = await st.evaluate(() => { const f = [...S.files.values()].find((x) => x.title === 'Track 4'); S.playlist = []; addToPlaylist([f.id]); return f.id; });
+    await sleep(1500); // cued on the next player
+    st.once('dialog', (d) => d.accept());
+    await st.evaluate((id) => deleteTracks([id]), gone);
+    await sleep(1200);
+    const stillThere = await st.evaluate((id) => S.playlist.some((i) => i.id === id) || decks.some((d) => d.file && d.file.id === id), gone);
+    const ghost = await st.$$eval('#playlist .pl-title', (e) => e.filter((x) => /verwijderd bestand/.test(x.textContent)).length);
+    check('verwijderd in de studio: ook uit playlist en player', !stillThere && ghost === 0, `nog aanwezig: ${stillThere}, lege regels: ${ghost}`);
+    await st.close();
+  }
   // Bibliotheek → "Zoeken in alles": find tracks in every collection, tick them, delete.
   {
     const adm = await browser.newPage({ viewport: { width: 1400, height: 1000 } });

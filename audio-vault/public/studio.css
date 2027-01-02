@@ -450,3 +450,5 @@ body.is-admin .lib-row { grid-template-columns: 1fr 46px 116px; }
 .deck-intro.soon { color: var(--warn); }
 .deck-zang { margin-left: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; color: var(--text); font-size: 10px; letter-spacing: .1em; padding: 1px 7px; cursor: pointer; }
 .deck-zang:hover { border-color: #2f7bff; color: #8fb6ff; }
+/* Context menus stay on screen; a long one scrolls. */
+.menu { max-height: calc(100vh - 16px); overflow-y: auto; }

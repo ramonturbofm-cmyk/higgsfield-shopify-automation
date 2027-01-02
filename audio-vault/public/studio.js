@@ -1265,9 +1265,7 @@ function fileMenu(e, f, { playlist = false } = {}) {
     ...(canDelete([f.id]) ? [item('🗑  Verwijderen uit database', () => deleteTracks([f.id]), 'danger')] : []),
     item('⚑  Probleem melden…', () => openReport(f.id)),
     ...nonstopMenuItems(f, item));
-  menu.style.left = `${Math.min(e.clientX, innerWidth - 240)}px`;
-  menu.style.top = `${Math.min(e.clientY, innerHeight - 200)}px`;
-  menu.classList.remove('hidden');
+  placeMenu(menu, e);
   setTimeout(() => document.addEventListener('mousedown', outside), 0);
 }
 
@@ -1451,9 +1449,7 @@ function slotMenu(e, index) {
       stopCart(index); cartSlots()[index] = null; saveSettingsSoon(); renderCart();
       logEvent('INFO', `Jingle-knop ${index + 1} leeggemaakt${f ? `: ${f.title}` : ''}`);
     } }, 'Leegmaken…'));
-  menu.style.left = `${Math.min(e.clientX, innerWidth - 180)}px`;
-  menu.style.top = `${Math.min(e.clientY, innerHeight - 230)}px`;
-  menu.classList.remove('hidden');
+  placeMenu(menu, e);
   setTimeout(() => document.addEventListener('mousedown', outside), 0);
 }
 
@@ -1788,7 +1784,7 @@ async function boot() {
     const waiting = S.playlist.filter((i) => i.state === 'queued' && !i.marker && !i.error).length;
     if (S.settings.clockAuto && waiting < 3) planNextHour({ manual: false });
   }, 5000);
-  $('btn-clean').addEventListener('click', () => { S.playlist = S.playlist.filter((i) => i.state !== 'played'); afterPlaylistChange(); });
+  $('btn-clean').addEventListener('click', () => { S.playlist = S.playlist.filter((i) => i.state !== 'played'); dropMissing(); afterPlaylistChange(); });
   $('btn-clear').addEventListener('click', () => {
     if (!confirm('Playlist leegmaken? (wat nu speelt, speelt door)')) return;
     S.playlist = S.playlist.filter((i) => i.state === 'playing'); afterPlaylistChange();
@@ -2069,16 +2065,46 @@ async function moveTracks(ids) {
 // Remove tracks from the database (whoever may upload in their collection). A track that
 // is on a player right now stays. Music from the music folder does not come back by itself.
 const canDelete = (ids) => ids.every((id) => { const f = S.files.get(id); const c = f && S.collections.find((x) => x.id === f.collection_id); return c && c.can_upload; });
+// Show a menu at the mouse, fully on screen: it opens upwards when there is no room below
+// (a long menu low in the list), and scrolls if it is taller than the window.
+function placeMenu(menu, e) {
+  menu.style.left = '0px'; menu.style.top = '0px';
+  menu.classList.remove('hidden');
+  const w = menu.offsetWidth; const hgt = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(e.clientX, innerWidth - w - 8))}px`;
+  const below = e.clientY + hgt <= innerHeight - 8;
+  menu.style.top = `${below ? e.clientY : Math.max(8, Math.min(e.clientY - hgt, innerHeight - hgt - 8))}px`;
+}
+
+// Playlist items and jingle buttons whose track is gone from the database
+// ("(verwijderd bestand)"); what is on a player stays.
+function dropMissing(ids = null) {
+  const gone = (id) => (ids ? ids.has(id) : !S.files.has(id));
+  const before = S.playlist.length;
+  S.playlist = S.playlist.filter((i) => i.marker || i.state === 'playing' || !gone(i.id));
+  const slots = cartSlots();
+  let cleared = 0;
+  slots.forEach((slot, k) => { if (slot && gone(slot.id) && !S.cartPlayers.has(k)) { slots[k] = null; cleared++; } });
+  if (cleared) { saveSettingsSoon(); renderCart(); }
+  return before - S.playlist.length + cleared;
+}
+
 async function deleteTracks(ids) {
-  const onAir = new Set(decks.filter((d) => d.file).map((d) => d.file.id));
+  // What plays (or is paused) stays; a track that is only cued on the next player may go.
+  const onAir = new Set(decks.filter((d) => d.file && (d.state === 'playing' || d.state === 'paused')).map((d) => d.file.id));
   const todo = ids.filter((id) => !onAir.has(id));
-  if (!todo.length) { status('Dit nummer staat in een player; stop het eerst.'); return; }
+  if (!todo.length) { status('Dit nummer speelt nu; stop het eerst.'); return; }
   const first = S.files.get(todo[0]);
   const what = todo.length === 1 ? `"${first ? label(first) : 'dit nummer'}"` : `${todo.length} nummers`;
   if (!confirm(`${what} uit de database verwijderen?\n\nUit de playlist, jingle-knoppen en uurklokken gaan ze ook. Muziek uit je muziekmap blijft op de schijf staan, maar komt niet vanzelf terug in de database.`)) return;
   try {
     const { deleted } = await api('POST', '/api/files/delete', { ids: todo });
+    const removed = new Set(todo);
+    for (const d of decks) if (d.file && removed.has(d.file.id) && d.state !== 'playing' && d.state !== 'paused') unloadDeck(d);
     for (const id of todo) S.files.delete(id);
+    // Out of the playlist and off the jingle buttons too, instead of "(verwijderd bestand)".
+    dropMissing(removed);
+    afterPlaylistChange();
     logEvent('INFO', `${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd uit de database`);
     status(`🗑 ${deleted} ${deleted === 1 ? 'nummer' : 'nummers'} verwijderd${todo.length < ids.length ? ' (wat in een player staat bleef)' : ''}`);
     clearSelection();
